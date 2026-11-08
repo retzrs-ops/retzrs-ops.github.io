@@ -146,7 +146,7 @@ body.shared-summary #ltasBlock,body.shared-summary #numsBlock{display:none}
 .shared-note button{margin-top:.6rem;width:100%;background:var(--accent);color:var(--accent-ink);border:2px solid var(--accent)}
 body.shared .shared-note{display:block}
 body.shared .lead,body.shared #steps,body.shared #scope,body.shared #guide,body.shared .actions,body.shared #status,
-body.shared #shareBlock,body.shared #aiBox,body.shared #nextTest{display:none}
+body.shared #shareBlock,body.shared #shareXTop,body.shared #aiBox,body.shared #nextTest{display:none}
 #shareText{display:block;width:100%;min-height:11rem;padding:.7rem;font:inherit;color:var(--ink);background:var(--surface);
   border:2px solid var(--line);border-radius:.5rem;resize:vertical}
 #shareText:focus-visible,#shareX:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
@@ -156,6 +156,9 @@ body.shared #shareBlock,body.shared #aiBox,body.shared #nextTest{display:none}
 .share-actions{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.5rem}
 #shareX{flex:1 1 11rem;font-weight:700;min-height:3.1rem;padding:.55rem 1.3rem;border-radius:.5rem;display:inline-flex;align-items:center;
   justify-content:center;text-decoration:none;background:var(--ink);color:var(--bg);border:2px solid var(--ink)}
+#shareXTop{margin-top:.9rem;font-weight:700;min-height:3.1rem;padding:.55rem 1.3rem;border-radius:.5rem;display:flex;align-items:center;
+  justify-content:center;text-decoration:none;background:var(--ink);color:var(--bg);border:2px solid var(--ink)}
+#shareXTop:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 #shareCopy{flex:1 1 11rem;background:transparent;color:var(--ink);border:2px solid var(--line)}
 .notes{margin-top:2rem;font-size:.9rem;color:var(--muted)}
 .site-link{text-align:center;margin-bottom:2rem}
@@ -200,6 +203,7 @@ body.shared #shareBlock,body.shared #aiBox,body.shared #nextTest{display:none}
       <p class="disclaimer">こえスペクトルは専門的な測定器ではなく、スマホやパソコンのマイクで簡易的に調べるソフトです。<br>数値、判定は解析結果を元にしていますが参考にとどめてください。</p>
       <div class="progress"><span id="progressText"></span><button id="nextTest" type="button"></button></div>
       <ul class="warns" id="warns"></ul>
+      <a id="shareXTop" class="share-top" target="_blank" rel="noopener noreferrer">この結果をXで共有する</a>
     </div>
 
     <section class="block" id="goodBlock">
@@ -1664,7 +1668,7 @@ function refreshShareLink() {
   const left = X_LIMIT - xWeight(text) - X_LINK;
   $('shareCount').textContent = left >= 0 ? 'あと' + left + '文字分（半角換算）' : left * -1 + '文字分（半角換算）オーバーしています';
   $('shareCount').classList.toggle('over', left < 0);
-  $('shareX').href = 'https://twitter.com/intent/tweet?text=' + encodeURIComponent(text) + '&url=' + encodeURIComponent(url);
+  $('shareXTop').href = $('shareX').href = 'https://twitter.com/intent/tweet?text=' + encodeURIComponent(text) + '&url=' + encodeURIComponent(url);
 }
 
 function shareScope() {
