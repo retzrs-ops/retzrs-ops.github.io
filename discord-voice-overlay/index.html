@@ -149,6 +149,7 @@ a,code,.step p,.step li{overflow-wrap:anywhere}
 .shot.dockimg img{max-width:340px}
 .ph{margin:14px 0 0;border:2px dashed var(--line);border-radius:12px;background:var(--accent-soft);color:var(--sub);text-align:center;padding:36px 16px;font-weight:700}
 .warn{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--mark);border-radius:12px;padding:12px 16px;margin:14px 0 0;font-size:.95rem}
+.catch{font-size:1.15rem;font-weight:800;color:var(--accent,#2563eb);margin:0 0 14px;line-height:1.5}
 .hero .ph{min-height:200px;display:grid;place-items:center;margin:0}
 </style>
 </head>
@@ -159,6 +160,7 @@ a,code,.step p,.step li{overflow-wrap:anywhere}
   <div>
     <div class="eyebrow">Discord × OBS ／ 配信用ツール</div>
     <h1>喋っている人が、<br>画面で動く。</h1>
+    <p class="catch">あのクソ面倒くさいアドレスの貼り付けとはもうおさらば！</p>
     <p class="lead">Discord のボイスチャットの参加者が OBS に並びます。喋っている間だけ、アイコンが跳ねたり、縁取りが光ったりします。</p>
     <a class="dl" href="https://github.com/retzrs-ops/discord-voice-overlay/releases/latest">⬇ 無料でダウンロード</a>
     <div class="notice">試験版です。うまく動かないことがあるかもしれません。</div>
@@ -191,6 +193,12 @@ a,code,.step p,.step li{overflow-wrap:anywhere}
     <tbody>
       <tr><td>動きを選ぶ</td><td>エフェクトを、なし／跳ねる／揺れる／ポップアップ／縁取り／光る から選びます。強さは 1〜10 です</td></tr>
       <tr><td>絵を変える</td><td>参加者のアイコンを押して、黙っている時と喋っている時の絵を選びます</td></tr>
+      <tr><td>名前を出す</td><td>Discord の名前を、絵の下・上・自由な位置に表示できます。文字の大きさ・間隔・位置はスライダーで、文字の色と縁取り（色・太さ）も選べます</td></tr>
+      <tr><td>アイコンの大きさをそろえる</td><td>Discord のアイコンで表示している人を、大・中・小のどれかにそろえられます</td></tr>
+      <tr><td>並べ直す</td><td>「横に整列」「縦に整列」で、入った順にきれいに並べます。新しく入った人は、入った順に左から右へ置かれ、すでにいる人の位置は変わりません</td></tr>
+      <tr><td>画面の外に行った人を戻す</td><td>「画面内に呼ぶ」を押すと、画面の外に出てしまった人だけを画面内へ戻します</td></tr>
+      <tr><td>全員いっしょ／ひとりずつ</td><td>「みんな一括」では設定が全員に効きます。「ひとりずつ個別」では、参加者のアイコンを選んで、その人だけの設定ができます</td></tr>
+      <tr><td>位置・大きさ</td><td>OBS の画面で動かした位置と大きさは自動で保存され、開き直しても同じ場所に戻ります。参加者はグループ「ボイスオーバーレイ」にまとまります</td></tr>
       <tr><td>並べるシーン</td><td>並べたいシーンを選びます</td></tr>
       <tr><td>畳む／開く</td><td>ドックの表示を小さくしたり、開いたりできます</td></tr>
     </tbody>
@@ -209,6 +217,11 @@ a,code,.step p,.step li{overflow-wrap:anywhere}
     </tbody>
   </table></div>
 </section>
+
+<aside class="credit">
+  <b>立ち絵をそろえたい方へ</b>
+  立ち絵の大きさや顔の位置をそろえて切り出せる別のソフト「<a href="https://retzrs-ops.github.io/portrait-cutter/">立ち絵カッター</a>」もあります。
+</aside>
 
 <div class="cta">
   <p>Discord と OBS があれば、すぐ始められます。</p>
