@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Discordボイスオーバーレイ｜OBS 用の無料ツール</title>
+<meta name="description" content="Discord のボイスチャットの参加者を OBS に並べ、喋っている間だけ跳ねたり縁取りが光ったりさせる無料ツールです。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Discordボイスオーバーレイ｜OBS 用の無料ツール">
+<meta property="og:description" content="Discord のボイスチャットの参加者を OBS に並べ、喋っている間だけ跳ねたり縁取りが光ったりさせる無料ツールです。">
+<meta property="og:url" content="https://retzrs-ops.github.io/discord-voice-overlay/">
+<meta name="twitter:card" content="summary">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@500;700;900&family=M+PLUS+1+Code:wght@500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#f6f3ee; --surface:#ffffff; --ink:#24222b; --sub:#6b6774; --line:#e4dfd6;
+    --accent:#1f8a68; --accent-ink:#ffffff; --accent-soft:#e2f3ec;
+    --mark:#ffb454; --code-bg:#24222b; --code-ink:#f3efe7;
+    --dock:#1e2028; --dock-panel:#272a34; --dock-line:#353946; --dock-text:#e8e9ee; --dock-sub:#9aa0ae;
+    --font:"Zen Maru Gothic","Hiragino Maru Gothic ProN","Yu Gothic","Meiryo",sans-serif;
+    --mono:"M PLUS 1 Code",ui-monospace,"Consolas","Menlo",monospace;
+    box-sizing:border-box;
+    padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+    color-scheme:light;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#17161b; --surface:#211f27; --ink:#ece9f1; --sub:#a39fae; --line:#34313d;
+      --accent:#5ec2a0; --accent-ink:#0f241c; --accent-soft:#1d3329; --code-bg:#0f0e12; --code-ink:#ece9f1;
+      color-scheme:dark;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#17161b; --surface:#211f27; --ink:#ece9f1; --sub:#a39fae; --line:#34313d;
+    --accent:#5ec2a0; --accent-ink:#0f241c; --accent-soft:#1d3329; --code-bg:#0f0e12; --code-ink:#ece9f1;
+    color-scheme:dark;
+  }
+  *,*::before,*::after{box-sizing:inherit}
+  html{scroll-padding-top:env(safe-area-inset-top,0px)}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);line-height:1.8;font-size:16px}
+  .wrap{max-width:860px;margin:0 auto;padding:0 20px}
+  a{color:var(--accent)}
+  code{font-family:var(--mono);font-size:.9em;background:var(--accent-soft);padding:.1em .4em;border-radius:4px;word-break:break-all}
+
+  /* hero */
+  .hero{padding:56px 0 40px;display:grid;grid-template-columns:1.1fr .9fr;gap:36px;align-items:center}
+  .eyebrow{font-size:.85rem;font-weight:700;color:var(--accent);letter-spacing:.08em}
+  h1{font-size:clamp(1.9rem,4.5vw,2.7rem);line-height:1.3;margin:.2em 0 .4em;font-weight:900}
+  .lead{color:var(--sub);margin:0 0 24px}
+  .dl{text-decoration:none;display:inline-flex;align-items:center;gap:10px;font:inherit;font-weight:900;font-size:1.05rem;
+    background:var(--accent);color:var(--accent-ink);border:0;border-radius:12px;padding:14px 22px;cursor:pointer;
+    box-shadow:0 4px 0 color-mix(in srgb,var(--accent) 60%,#000)}
+  .dl:hover{filter:brightness(1.05)}
+  .dl:active{transform:translateY(2px);box-shadow:0 2px 0 color-mix(in srgb,var(--accent) 60%,#000)}
+  .dl:focus-visible,button:focus-visible{outline:3px solid var(--mark);outline-offset:3px}
+  .dl[hidden]{display:none}
+  .meta{font-size:.85rem;color:var(--sub);margin-top:12px}
+  .notice{font-size:.9rem;color:var(--sub);margin-top:12px}
+  .notice:empty{display:none}
+
+  /* dock preview */
+  .dock{background:var(--dock);color:var(--dock-text);border-radius:12px;overflow:hidden;font-family:"Meiryo","Hiragino Sans",sans-serif;
+    font-size:13px;box-shadow:0 18px 40px -18px rgba(0,0,0,.45);border:1px solid var(--dock-line);line-height:1.4}
+  .dock-title{background:#16171d;color:var(--dock-sub);font-size:11px;padding:5px 10px}
+  .dock-head{display:flex;align-items:center;gap:6px;padding:7px 10px;background:var(--dock-panel);border-bottom:1px solid var(--dock-line)}
+  .dock-head b{font-size:14px}
+  .dock-head .s{color:var(--dock-sub);font-size:11px}
+  .dock-head .sp{flex:1}
+  .chip{background:#3a3e4c;border-radius:5px;padding:3px 6px;font-size:11px}
+  .drow{display:grid;grid-template-columns:22px 24px 1fr auto;gap:7px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--dock-line)}
+  .drow .n{color:var(--dock-sub);text-align:right}
+  .drow .i{width:24px;height:24px;border-radius:50%}
+  .drow .nm{font-weight:700}
+  .drow .o{color:var(--dock-sub);font-size:11px}
+  .drow .m{color:var(--dock-sub);font-size:11px;text-align:right}
+  .badge{display:inline-block;font-size:10px;font-weight:700;color:#2b1a00;background:var(--mark);border-radius:4px;padding:0 4px;margin-left:5px}
+  .drow.done .nm,.drow.done .n{color:#5c6170}
+  .drow.done .i{opacity:.4}
+  .drow.done .nm::before{content:"✓ ";color:#5ec2a0}
+
+  /* features */
+  .features{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:8px 0 56px;padding:0;list-style:none}
+  .features li{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .features b{display:block;font-size:1.02rem;margin-bottom:2px}
+  .features span{color:var(--sub);font-size:.92rem}
+
+  section{margin:0 0 56px}
+  h2{font-size:1.5rem;font-weight:900;margin:0 0 6px;display:flex;align-items:center;gap:10px}
+  h2 .tag{font-size:.8rem;font-weight:700;background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:2px 10px}
+  .sec-lead{color:var(--sub);margin:0 0 20px}
+  h3{font-size:1.1rem;margin:28px 0 8px}
+
+  .needs{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+  .needs div{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .needs b{display:block}
+  .needs span{color:var(--sub);font-size:.9rem}
+
+  /* steps */
+  .steps{list-style:none;margin:0;padding:0;counter-reset:st}
+  .step{position:relative;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px 22px 20px 74px;margin-bottom:14px}
+  .step::before{counter-increment:st;content:counter(st);position:absolute;left:20px;top:20px;width:38px;height:38px;border-radius:50%;
+    background:var(--accent);color:var(--accent-ink);font-weight:900;font-size:1.15rem;display:grid;place-items:center}
+  .step h3{margin:4px 0 8px}
+  .step ol{margin:0;padding-left:1.3em}
+  .step p{margin:.6em 0 0}
+  .tree{font-family:var(--mono);background:var(--code-bg);color:var(--code-ink);border-radius:10px;padding:12px 16px;margin:12px 0 0;font-size:.9rem;line-height:1.6;white-space:pre;overflow-x:auto}
+  .urlbox{display:flex;gap:8px;align-items:stretch;margin-top:10px;flex-wrap:wrap}
+  .urlbox code{flex:1;min-width:0;display:block;background:var(--code-bg);color:var(--code-ink);padding:10px 12px;border-radius:8px;font-size:.85rem}
+  .copy{font:inherit;font-weight:700;font-size:.9rem;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:8px;padding:0 14px;cursor:pointer;min-height:40px}
+  .copy:hover{border-color:var(--accent)}
+  .small{font-size:.9rem;color:var(--sub)}
+
+  /* tables */
+  .tbl{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+  table{border-collapse:collapse;width:100%;font-size:.95rem}
+  th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  th{font-size:.85rem;color:var(--sub);font-weight:700;background:color-mix(in srgb,var(--surface) 85%,var(--line))}
+  td:first-child{font-weight:700;white-space:nowrap}
+
+  .codeblk{font-family:var(--mono);background:var(--code-bg);color:var(--code-ink);border-radius:10px;padding:12px 16px;font-size:.9rem;line-height:1.6;white-space:pre;overflow-x:auto;margin:10px 0}
+
+  details{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-top:16px}
+  summary{cursor:pointer;font-weight:700}
+  .manual-files{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+
+  .cta{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:28px;text-align:center;margin-bottom:56px}
+  .cta p{margin:0 0 16px;color:var(--sub)}
+  .credit{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--mark);border-radius:12px;padding:14px 18px;font-size:.92rem;margin:0 0 40px}
+  .credit b{display:block;margin-bottom:2px}
+  footer{color:var(--sub);font-size:.85rem;padding:0 0 40px;text-align:center}
+
+  @media (max-width:720px){
+    .hero{grid-template-columns:1fr;padding-top:32px}
+    .step{padding:64px 18px 18px}
+    .step::before{left:18px;top:16px}
+  }
+nav.site-top{padding:16px 0 0;font-size:.85rem}
+nav.site-top a,p.site-link a{color:var(--sub)}
+p.site-link{text-align:center;font-size:.85rem;margin:32px 0 0}
+
+.shot{margin:14px 0 0}
+.shot img{display:block;max-width:100%;height:auto;border:1px solid var(--line);border-radius:10px;background:#fff}
+img{max-width:100%;height:auto}
+a,code,.step p,.step li{overflow-wrap:anywhere}
+.step,.step li,.shot{min-width:0}
+.shot.dockimg img{max-width:340px}
+.ph{margin:14px 0 0;border:2px dashed var(--line);border-radius:12px;background:var(--accent-soft);color:var(--sub);text-align:center;padding:36px 16px;font-weight:700}
+.warn{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--mark);border-radius:12px;padding:12px 16px;margin:14px 0 0;font-size:.95rem}
+.hero .ph{min-height:200px;display:grid;place-items:center;margin:0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav class="site-top"><a href="https://retzrs-ops.github.io/">← Retzn Tools（ほかのツール）</a></nav>
+<header class="hero">
+  <div>
+    <div class="eyebrow">Discord × OBS ／ 配信用ツール</div>
+    <h1>喋っている人が、<br>画面で動く。</h1>
+    <p class="lead">Discord のボイスチャットの参加者が OBS に並びます。喋っている間だけ、アイコンが跳ねたり、縁取りが光ったりします。</p>
+    <a class="dl" href="https://github.com/retzrs-ops/discord-voice-overlay/releases/latest">⬇ 無料でダウンロード</a>
+    <div class="notice">試験版です。うまく動かないことがあるかもしれません。</div>
+    <div class="meta"><a href="https://github.com/retzrs-ops/discord-voice-overlay">GitHub</a></div>
+  </div>
+</header>
+
+<section id="setup">
+  <h2>最初の設定 <span class="tag">1回だけ・無料</span></h2>
+  <p class="sec-lead">Discord にこのソフトを登録します。いちばん最初に1回だけ行えば大丈夫です。</p>
+  <ol class="steps"><li class="step"><h3>Discord の開発者ページを開く</h3><p><a href="https://discord.com/developers/applications" target="_blank" rel="noopener">https://discord.com/developers/applications</a> を開き、右上の「新しいアプリケーション」（New Application）を押します。</p><figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step1.png" width="900" height="101" alt="Discord の開発者ページ。右上に「新しいアプリケーション」ボタンがある" loading="lazy"></figure></li><li class="step"><h3>名前を入れて作成</h3><p>名前は何でもかまいません。規約にチェックを入れて「作成」を押します。</p><figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step2.png" width="474" height="309" alt="「アプリを新規作成する」の画面。名前の入力欄、規約のチェック、作成ボタン" loading="lazy"></figure></li><li class="step"><h3>「OAuth2」を開く</h3><p>左のメニューから「OAuth2」を押します。</p><figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step3.png" width="245" height="675" alt="左のメニュー。「OAuth2」の項目がある" loading="lazy"></figure></li><li class="step"><h3>クライアントID を貼る</h3><p>「クライアントID」の横のコピーボタンを押し、OBS のドックの Client ID の欄に貼り付けます（貼る場所は、のちほどの「OBS のドックで設定」で説明します）。</p><figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step4.png" width="900" height="271" alt="「クライアント情報」の枠。クライアントID（数字は隠しています）とコピーボタン、クライアントシークレット、公開クライアントのスイッチ" loading="lazy"></figure></li><li class="step"><h3>クライアントシークレット を作って貼る</h3><ol><li>「クライアントシークレット」の「秘密をリセット」（Reset Secret）を押します。</li><li>確認が出たら「実行します！」（Yes, do it!）を押します。<figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step5a.png" width="386" height="172" alt="「秘密キーを再生成しますか？」の確認。実行しますボタン" loading="lazy"></figure></li><li>パスワードを求められたら、Discord のパスワードを入れて「送信」を押します。<b>これは Discord の画面です。このソフトにパスワードは入れません。</b><figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step5b.png" width="470" height="162" alt="Discord の「多要素認証」画面。パスワード入力欄と送信ボタン" loading="lazy"></figure></li><li>出てきた文字列を、OBS のドックの Client Secret の欄に貼り付けます。</li></ol><div class="warn"><b>一度しか出ません。</b>見失ったら、もう一度「秘密をリセット」を押してください。<br><b>この操作は、このために新しく作ったアプリで行ってください。</b>ほかで使っているアプリでは押さないでください。</div></li><li class="step"><h3>リダイレクトを登録する</h3><ol><li>同じ画面の「リダイレクト」で「Redirect を追加」を押します。<figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step6a.png" width="900" height="160" alt="「リダイレクト」の枠。「Redirect を追加」ボタン" loading="lazy"></figure></li><li>出てきた入力欄に <code>http://127.0.0.1</code> を入れます。<figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step6b.png" width="891" height="226" alt="リダイレクトの入力欄が1つ出た状態" loading="lazy"></figure></li></ol><p class="small">入れるのは1つだけです。空の欄が増えても気にしなくて大丈夫です。</p><figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step6c.png" width="893" height="276" alt="入力欄に http://127.0.0.1 を入れた状態" loading="lazy"></figure></li><li class="step"><h3>「変更を保存」を必ず押す</h3><p>画面の下に出る「変更を保存」を<b>必ず</b>押します。押し忘れると、あとで「Missing redirect_uri」と出て先に進めません。</p><figure class="shot " style="margin-left:0;margin-right:0"><img src="img/step7.png" width="798" height="58" alt="画面下の「注意：保存していない変更があります！」と「変更を保存」ボタン" loading="lazy"></figure><p class="small">「公開クライアント」のスイッチは触らないでください（オフのままにします）。</p></li></ol>
+</section>
+
+<section id="dock">
+  <h2>OBS のドックで設定</h2>
+  <p class="sec-lead">ドック「Discordボイスオーバーレイ」の一番下にある「接続設定」を開きます。</p>
+  <ol>
+    <li>Client ID と Client Secret の欄に、さきほどの文字列を貼ります。</li>
+    <li>「保存してつなぐ」を押します。</li>
+    <li>Discord に許可の画面が出たら「認証」を押します。</li>
+  </ol>
+</section>
+
+<section id="usage">
+  <h2>使い方</h2>
+  <p class="sec-lead">つながると、ボイスチャットの参加者が並びます。見た目はドックから変えられます。</p>
+  <div class="tbl"><table>
+    <thead><tr><th>やりたいこと</th><th>やり方</th></tr></thead>
+    <tbody>
+      <tr><td>動きを選ぶ</td><td>エフェクトを、なし／跳ねる／揺れる／ポップアップ／縁取り／光る から選びます。強さは 1〜10 です</td></tr>
+      <tr><td>絵を変える</td><td>参加者のアイコンを押して、黙っている時と喋っている時の絵を選びます</td></tr>
+      <tr><td>並べるシーン</td><td>並べたいシーンを選びます</td></tr>
+      <tr><td>畳む／開く</td><td>ドックの表示を小さくしたり、開いたりできます</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="trouble">
+  <h2>困ったとき</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>症状</th><th>対処</th></tr></thead>
+    <tbody>
+      <tr><td>参加者が出ない</td><td>Discord のデスクトップアプリを起動したまま、ボイスチャットに入っているか確認してください。そのあと「保存してつなぐ」を押し直します</td></tr>
+      <tr><td>つながらない</td><td>Client ID と Client Secret に貼り間違い（前後の空白など）がないか確認してください。Client Secret は、もう一度リセットして貼り直すと確実です</td></tr>
+      <tr><td>Missing redirect_uri と出る</td><td>Discord の「リダイレクト」に <code>http://127.0.0.1</code> を入れて、「変更を保存」を押したか確認してください</td></tr>
+      <tr><td>接続の情報を消したい</td><td>ドックの「接続設定」にある「接続の情報を消す」を押します</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<div class="cta">
+  <p>Discord と OBS があれば、すぐ始められます。</p>
+  <a class="dl" href="https://github.com/retzrs-ops/discord-voice-overlay/releases/latest">⬇ 無料でダウンロード</a>
+</div>
+
+<aside class="credit">
+  <b>ソースとライセンス</b>
+  このソフトは GPL-2.0-or-later のオープンソースです。ソースは <a href="https://github.com/retzrs-ops/discord-voice-overlay">GitHub</a> で見られます。
+</aside>
+
+<p class="site-link"><a href="https://retzrs-ops.github.io/">ほかのツールを見る（Retzn Tools）</a></p>
+<footer>Discordボイスオーバーレイ ・ Discord 公式のツールではありません ・ 「Discord」は Discord Inc. の商標です<br>© 2026 Retzn</footer>
+</div>
+</body>
+</html>
