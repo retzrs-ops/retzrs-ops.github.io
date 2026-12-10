@@ -1,0 +1,1082 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>線起こしアプリ</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font-family:"Yu Gothic UI","Meiryo",sans-serif;font-size:13px;color:#222}
+#app{display:flex;flex-direction:column;height:100%}
+#toolbar{display:flex;align-items:center;gap:6px;padding:5px 8px;background:#2b3440;color:#fff;flex:0 0 auto;flex-wrap:wrap}
+#toolbar button{padding:4px 10px;border:1px solid #556;background:#3c4856;color:#fff;border-radius:3px;cursor:pointer}
+#toolbar button.active{background:#ff2d95;border-color:#ff2d95}
+#toolbar button:hover{filter:brightness(1.2)}
+#toolbar .sep{width:1px;height:20px;background:#667;margin:0 4px}
+#main{display:flex;flex:1 1 auto;min-height:0}
+#canvasWrap{flex:1 1 auto;position:relative;background:#555;min-width:0;overflow:hidden}
+#cv{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+#panel{width:340px;flex:0 0 340px;overflow-y:auto;background:#f4f5f7;border-left:1px solid #aaa;padding:6px 8px;display:flex;flex-direction:column}
+#panel h3{margin:10px 0 4px;padding:3px 6px;background:#2b3440;color:#fff;font-size:13px;border-radius:3px}
+#panel .desc{color:#555;margin:2px 0 4px;font-size:12px}
+#panel button{padding:3px 8px;margin:2px 2px 2px 0;cursor:pointer}
+#panel input[type=number],#panel input[type=text],#panel select{padding:2px 4px}
+.prm{display:grid;grid-template-columns:1fr 70px;gap:2px 6px;align-items:center}
+.prm input{width:70px}
+table{border-collapse:collapse;width:100%;font-size:12px;margin-top:3px}
+th,td{border:1px solid #ccc;padding:1px 3px;text-align:right}
+th{background:#e4e7ec}
+tr.sel{background:#fff3b0}
+td.l{text-align:left}
+#status{margin-top:auto;padding:6px;background:#fff;border:1px solid #bbb;font-size:12px;position:sticky;bottom:0}
+#msg{color:#b00;min-height:1.2em}
+.warn{color:#b60}
+#preview{position:absolute;inset:0;background:#1d232b;display:none}
+#preview canvas{width:100%;height:100%;display:block}
+#preview .close{position:absolute;right:10px;top:10px;padding:4px 10px;cursor:pointer}
+#pendingBox{background:#e6f7e6;border:1px solid #6b6;padding:4px;margin:4px 0;display:none}
+</style>
+</head>
+<body>
+<div id="app">
+ <div id="toolbar">
+  <button data-mode="select" class="active">選択</button>
+  <button data-mode="dim">寸法</button>
+  <button data-mode="add">線を追加</button>
+  <button data-mode="region">範囲</button>
+  <span class="sep"></span>
+  <span id="zoomLabel">100%</span>
+  <button id="btnFit">全体表示</button>
+  <button id="btnUndo">元に戻す (Ctrl+Z)</button>
+  <span id="hint" style="margin-left:10px;color:#cdd"></span>
+ </div>
+ <div id="main">
+  <div id="canvasWrap">
+   <canvas id="cv"></canvas>
+   <div id="preview"><canvas id="pcv"></canvas><button class="close" id="btnClosePreview">閉じる</button></div>
+  </div>
+  <div id="panel">
+   <h3>0. 画像の読み込み</h3>
+   <div class="desc">ファイルを選ぶか、キャンバスにドラッグ＆ドロップ（PNG/JPEG）。</div>
+   <input type="file" id="fileImg" accept="image/png,image/jpeg">
+   <div>
+    <button id="btnSave">作業を保存</button>
+    <button id="btnOpen">作業を開く</button>
+    <input type="file" id="fileWork" accept=".json,application/json" style="display:none">
+   </div>
+
+   <h3>1. 直線の検出</h3>
+   <div class="desc">縦横の直線を自動で検出します。パラメータを変えて「検出」でやり直せます。</div>
+   <div class="prm">
+    <label>黒とみなす濃さ (threshold)</label><input type="number" id="pThreshold" value="150">
+    <label>最短の長さ px (minLen)</label><input type="number" id="pMinLen" value="15">
+    <label>線の途切れを無視 px (gapMax)</label><input type="number" id="pGapMax" value="2">
+    <label>最大の太さ px (maxThick)</label><input type="number" id="pMaxThick" value="6">
+    <label>破線をつなぐ px (joinGap)</label><input type="number" id="pJoinGap" value="8">
+   </div>
+   <button id="btnDetect">検出</button>
+
+   <h3>2. 有効な線を選ぶ</h3>
+   <div class="desc">「選択」モードで線をクリックすると有効（ピンク）/無効が切り替わります。ドラッグで囲むとまとめて有効（Alt で無効）。「線を追加」は2点クリック（Shift で水平・垂直）。</div>
+   <div>
+    <button id="btnAllOn">全部有効</button>
+    <button id="btnAllOff">全部無効</button>
+    <button id="btnToggleDet">検出線の表示切替</button>
+   </div>
+   <div>画像の濃さ <input type="range" id="imgAlpha" min="0" max="100" value="100" style="width:160px"></div>
+
+   <h3>3. 寸法の入力</h3>
+   <div class="desc">「寸法」モードで1本目の線→平行な2本目の線をクリック（間隔 gap）。1本目だけ選んで「この線の長さ」（Enter）で長さ len。寸法値(mm)を入れて確定。</div>
+   <div id="pendingBox">
+    <div id="pendingText"></div>
+    <input type="number" step="any" id="dimValue" placeholder="寸法値 mm" style="width:110px">
+    <button id="btnDimOk">確定</button>
+    <button id="btnDimCancel">取消</button>
+   </div>
+   <button id="btnLen">この線の長さ</button>
+   <table id="dimTable"><thead><tr><th>#</th><th>種類</th><th>軸</th><th>入力mm</th><th>画像px</th><th>補正mm</th><th>差mm</th><th></th></tr></thead><tbody></tbody></table>
+
+   <h3>4. 補正とDXF書き出し</h3>
+   <div class="desc">縦寸法がぶつかる複数図は、「範囲」モードで四角をドラッグして図を分けます。</div>
+   <table id="regionTable"><thead><tr><th>範囲名</th><th></th></tr></thead><tbody></tbody></table>
+   <div class="prm" style="grid-template-columns:1fr 110px;margin-top:4px">
+    <label>端点の丸め</label>
+    <select id="oRound"><option value="0">なし</option><option value="0.5">0.5 mm</option><option value="1" selected>1 mm</option><option value="5">5 mm</option></select>
+    <label>出力の単位</label>
+    <select id="oUnit"><option value="real" selected>実寸 (mm, 1/1)</option><option value="paper">用紙寸法 (1/N)</option></select>
+    <label>N (用紙寸法の時)</label><input type="number" id="oN" value="50" min="1">
+    <label>寸法文字の高さ mm</label><input type="number" id="oTextH" value="150" min="1">
+   </div>
+   <div><label><input type="checkbox" id="chkPreview"> 補正後を表示</label></div>
+   <button id="btnExport">DXFを書き出す</button>
+   <div id="calcResult" class="desc"></div>
+
+   <div id="status">
+    <div id="stLines"></div>
+    <div id="msg"></div>
+    <div id="warns" class="warn"></div>
+   </div>
+  </div>
+ </div>
+</div>
+
+<script>
+'use strict';
+(function(){
+const $ = id => document.getElementById(id);
+
+// ---------- 状態 ----------
+const state = {
+  lines: [], dims: [], regions: [],
+  params: { threshold:150, minLen:15, gapMax:2, maxThick:6, joinGap:8 }
+};
+let nextId = 1;
+let img = null, imgW = 0, imgH = 0, gray = null, imgName = 'image', imgDataURL = '';
+let offCanvas = null;
+let view = { s:1, ox:0, oy:0 };
+let mode = 'select';
+let showDetected = true;
+let hoverId = null, highlightDim = null, dimFirst = null, pending = null;
+let addP1 = null;
+let mouse = { x:0, y:0, inside:false };
+let drag = null, panning = null, spaceDown = false;
+let undoStack = [];
+
+// ---------- 小物 ----------
+function median(a){
+  if(!a.length) return null;
+  const b = a.slice().sort((x,y)=>x-y), m = b.length>>1;
+  return b.length%2 ? b[m] : (b[m-1]+b[m])/2;
+}
+function setMsg(t){ $('msg').textContent = t || ''; }
+function lineById(id){ return state.lines.find(l=>l.id===id) || null; }
+function fmtNum(v){ return String(+(+v).toFixed(3)); }
+function readOpts(){
+  return {
+    round: parseFloat($('oRound').value)||0,
+    unit: $('oUnit').value,
+    N: Math.max(1, parseFloat($('oN').value)||50),
+    textH: Math.max(1, parseFloat($('oTextH').value)||150)
+  };
+}
+function readParams(){
+  const p = state.params;
+  const g = (id,d)=>{ const v=parseFloat($(id).value); return isNaN(v)?d:v; };
+  p.threshold = g('pThreshold',150); p.minLen = g('pMinLen',15); p.gapMax = g('pGapMax',2);
+  p.maxThick = g('pMaxThick',6); p.joinGap = g('pJoinGap',8);
+}
+function writeParams(){
+  const p = state.params;
+  $('pThreshold').value=p.threshold; $('pMinLen').value=p.minLen; $('pGapMax').value=p.gapMax;
+  $('pMaxThick').value=p.maxThick; $('pJoinGap').value=p.joinGap;
+}
+
+// ---------- 元に戻す ----------
+function snapshot(){
+  return JSON.stringify({ lines: state.lines, dims: state.dims, regions: state.regions, nextId });
+}
+function pushUndo(){
+  undoStack.push(snapshot());
+  if(undoStack.length>100) undoStack.shift();
+}
+function undo(){
+  if(!undoStack.length){ setMsg('これ以上元に戻せません'); return; }
+  const s = JSON.parse(undoStack.pop());
+  state.lines = s.lines; state.dims = s.dims; state.regions = s.regions; nextId = Math.max(nextId, s.nextId);
+  cancelPending(); dimFirst = null; addP1 = null;
+  refresh();
+}
+
+// ---------- 画像の読み込み ----------
+function setImage(image, name, dataURL){
+  img = image; imgW = image.naturalWidth || image.width; imgH = image.naturalHeight || image.height;
+  imgName = (name||'image').replace(/\.[^.]*$/,'');
+  imgDataURL = dataURL || '';
+  const c = document.createElement('canvas'); c.width = imgW; c.height = imgH;
+  const cx = c.getContext('2d', { willReadFrequently:true });
+  cx.fillStyle = '#fff'; cx.fillRect(0,0,imgW,imgH);
+  cx.drawImage(image,0,0);
+  const d = cx.getImageData(0,0,imgW,imgH).data;
+  gray = new Uint8Array(imgW*imgH);
+  for(let i=0,j=0;i<gray.length;i++,j+=4) gray[i] = (d[j]*299 + d[j+1]*587 + d[j+2]*114)/1000 | 0;
+  offCanvas = c;
+  if(!imgDataURL){ try{ imgDataURL = c.toDataURL('image/png'); }catch(e){ imgDataURL = ''; } }
+  state.lines = []; state.dims = []; state.regions = []; undoStack = [];
+  cancelPending(); dimFirst = null; addP1 = null;
+  fitView(); refresh();
+}
+function loadImageFromDataURL(url, name){
+  return new Promise((resolve,reject)=>{
+    const im = new Image();
+    im.onload = ()=>{ try{ setImage(im, name, url); resolve({width:imgW,height:imgH}); }catch(e){ reject(e); } };
+    im.onerror = ()=>reject(new Error('画像を読み込めません'));
+    im.src = url;
+  });
+}
+function blobToDataURL(b){
+  return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=()=>rej(r.error); r.readAsDataURL(b); });
+}
+async function loadImageFromURL(url){
+  let name = String(url).split(/[\\\/]/).pop().split('?')[0];
+  try{ name = decodeURIComponent(name); }catch(e){}
+  let dataURL = null;
+  try{
+    const r = await fetch(url);
+    if(r.ok) dataURL = await blobToDataURL(await r.blob());
+  }catch(e){ dataURL = null; }
+  return loadImageFromDataURL(dataURL || url, name);
+}
+function loadFile(f){
+  if(!f) return;
+  const r = new FileReader();
+  r.onload = ()=>{
+    loadImageFromDataURL(r.result, f.name).then(()=>{ detect(); setMsg('画像を読み込み、直線を検出しました'); })
+      .catch(e=>setMsg('読み込み失敗: '+e.message));
+  };
+  r.readAsDataURL(f);
+}
+
+// ---------- 直線の検出 ----------
+function scanDirection(bin, W, H, horiz, p){
+  const nOuter = horiz ? H : W, len = horiz ? W : H;
+  const step = horiz ? 1 : W, outerStep = horiz ? W : 1;
+  const out = [];
+  let prev = [];
+  function finalize(g){
+    if(g.rows > p.maxThick) return;
+    const a1 = median(g.starts), a2 = median(g.ends) + 1;
+    if(a2 - a1 < p.minLen) return;
+    out.push({ pos: g.sum/g.rows, a1, a2, thick: g.rows });
+  }
+  for(let r=0; r<nOuter; r++){
+    const base = r*outerStep;
+    const runs = [];
+    let rs = -1, lb = -1;
+    for(let i=0;i<len;i++){
+      if(bin[base + i*step]){ if(rs<0) rs = i; lb = i; }
+      else if(rs>=0 && i-lb > p.gapMax){
+        if(lb-rs+1 >= p.minLen) runs.push(rs, lb);
+        rs = -1;
+      }
+    }
+    if(rs>=0 && lb-rs+1 >= p.minLen) runs.push(rs, lb);
+    const cur = [];
+    let j = 0;
+    for(let q=0;q<runs.length;q+=2){
+      const s = runs[q], e = runs[q+1];
+      while(j<prev.length && prev[j].lastE < s) j++;
+      let match = null;
+      for(let k=j;k<prev.length && prev[k].lastS <= e;k++){
+        const g = prev[k];
+        if(g.used) continue;
+        const ov = Math.min(e,g.lastE) - Math.max(s,g.lastS) + 1;
+        const sh = Math.min(e-s+1, g.lastE-g.lastS+1);
+        if(ov >= 0.7*sh){ match = g; break; }
+      }
+      if(match){
+        match.used = true;
+        match.starts.push(s); match.ends.push(e); match.rows++; match.sum += r+0.5;
+        match.lastS = s; match.lastE = e;
+        cur.push(match);
+      }else{
+        cur.push({ starts:[s], ends:[e], rows:1, sum:r+0.5, lastS:s, lastE:e, used:false });
+      }
+    }
+    for(const g of prev) if(!g.used) finalize(g);
+    for(const g of cur) g.used = false;
+    prev = cur;
+  }
+  for(const g of prev) finalize(g);
+  return out;
+}
+function joinLines(arr, p){
+  let changed = true;
+  while(changed){
+    changed = false;
+    arr.sort((a,b)=>a.pos-b.pos);
+    for(let i=0;i<arr.length;i++){
+      const A = arr[i]; if(!A) continue;
+      for(let j=i+1;j<arr.length;j++){
+        const B = arr[j]; if(!B) continue;
+        if(B.pos - A.pos > 1.5) break;
+        const gap = Math.max(A.a1,B.a1) - Math.min(A.a2,B.a2);
+        if(gap <= p.joinGap){
+          const wa = A.a2-A.a1, wb = B.a2-B.a1;
+          A.pos = (A.pos*wa + B.pos*wb)/(wa+wb);
+          A.a1 = Math.min(A.a1,B.a1); A.a2 = Math.max(A.a2,B.a2);
+          A.thick = Math.max(A.thick,B.thick);
+          arr[j] = null; changed = true;
+        }
+      }
+    }
+    if(changed) arr = arr.filter(Boolean);
+  }
+  return arr.filter(Boolean);
+}
+function detect(params){
+  if(!gray) throw new Error('画像が読み込まれていません');
+  if(params) Object.assign(state.params, params); else readParams();
+  const p = state.params;
+  const bin = new Uint8Array(imgW*imgH);
+  for(let i=0;i<bin.length;i++) bin[i] = gray[i] < p.threshold ? 1 : 0;
+  const hs = joinLines(scanDirection(bin, imgW, imgH, true, p), p);
+  const vs = joinLines(scanDirection(bin, imgW, imgH, false, p), p);
+  const manual = state.lines.filter(l=>l.manual);
+  const res = [];
+  for(const h of hs) res.push({ id:nextId++, x1:h.a1, y1:h.pos, x2:h.a2, y2:h.pos, orient:'h', thick:h.thick, valid:false, manual:false });
+  for(const v of vs) res.push({ id:nextId++, x1:v.pos, y1:v.a1, x2:v.pos, y2:v.a2, orient:'v', thick:v.thick, valid:false, manual:false });
+  const ids = new Set(manual.map(l=>l.id)); for(const l of res) ids.add(l.id);
+  state.lines = res.concat(manual);
+  const before = state.dims.length;
+  state.dims = state.dims.filter(d=>ids.has(d.a) && (d.b==null || ids.has(d.b)));
+  cancelPending(); dimFirst = null; hoverId = null;
+  refresh();
+  if(before !== state.dims.length) setMsg('検出し直したため、線が無くなった寸法 '+(before-state.dims.length)+' 件を削除しました');
+  return state.lines;
+}
+
+// ---------- 範囲と所属 ----------
+function midOf(l){ return [(l.x1+l.x2)/2, (l.y1+l.y2)/2]; }
+function regionOfPoint(x,y){
+  for(const r of state.regions){
+    if(x>=r.x1 && x<=r.x2 && y>=r.y1 && y<=r.y2) return r;
+  }
+  return null;
+}
+
+// ---------- 補正の計算 ----------
+function solveLS(n, cons){
+  // mm[0] = 0 固定。cons: {a,b,v,w}  mm[b]-mm[a]=v
+  const m = n-1;
+  if(m<=0) return new Array(n).fill(0);
+  const N = []; for(let i=0;i<m;i++) N.push(new Float64Array(m+1));
+  for(const c of cons){
+    const ia = c.a-1, ib = c.b-1;
+    if(ib>=0){ N[ib][ib]+=c.w; N[ib][m]+=c.w*c.v; }
+    if(ia>=0){ N[ia][ia]+=c.w; N[ia][m]-=c.w*c.v; }
+    if(ia>=0 && ib>=0){ N[ia][ib]-=c.w; N[ib][ia]-=c.w; }
+  }
+  for(let i=0;i<m;i++){
+    let piv = i;
+    for(let r=i+1;r<m;r++) if(Math.abs(N[r][i])>Math.abs(N[piv][i])) piv = r;
+    const t = N[i]; N[i] = N[piv]; N[piv] = t;
+    const d = N[i][i];
+    if(Math.abs(d)<1e-14) continue;
+    for(let r=i+1;r<m;r++){
+      const f = N[r][i]/d;
+      if(f===0) continue;
+      for(let c=i;c<=m;c++) N[r][c] -= f*N[i][c];
+    }
+  }
+  const x = new Float64Array(m);
+  for(let i=m-1;i>=0;i--){
+    let s = N[i][m];
+    for(let c=i+1;c<m;c++) s -= N[i][c]*x[c];
+    x[i] = Math.abs(N[i][i])<1e-14 ? 0 : s/N[i][i];
+  }
+  return [0].concat(Array.from(x));
+}
+function dimCoords(d, axis){
+  const la = lineById(d.a), lb = d.b!=null ? lineById(d.b) : null;
+  if(!la) return null;
+  if(d.type==='gap'){
+    if(!lb) return null;
+    const ca = axis==='x' ? (la.x1+la.x2)/2 : (la.y1+la.y2)/2;
+    const cb = axis==='x' ? (lb.x1+lb.x2)/2 : (lb.y1+lb.y2)/2;
+    return ca<=cb ? [ca,cb] : [cb,ca];
+  }
+  const a = axis==='x' ? la.x1 : la.y1, b = axis==='x' ? la.x2 : la.y2;
+  return a<=b ? [a,b] : [b,a];
+}
+function dimRegion(d){
+  const la = lineById(d.a);
+  if(!la) return null;
+  if(!state.regions.length) return 'all';
+  const m = midOf(la), r = regionOfPoint(m[0],m[1]);
+  return r ? r.id : null;
+}
+function calcAxis(dimList, axis, warnings, label){
+  const items = [];
+  const vals = [];
+  for(const d of dimList){
+    const c = dimCoords(d, axis);
+    if(!c) continue;
+    items.push({ d, c });
+    vals.push(c[0], c[1]);
+  }
+  if(!items.length) return { s:null, nodes:[], f:null, items:[], label };
+  vals.sort((a,b)=>a-b);
+  const nodes = [];
+  for(const v of vals){
+    const last = nodes[nodes.length-1];
+    if(last && Math.abs(v-last.px/last.n) <= 1.5){ last.px += v; last.n++; }
+    else nodes.push({ px:v, n:1 });
+  }
+  const pxs = nodes.map(n=>n.px/n.n);
+  const nearest = v=>{ let bi=0,bd=Infinity; for(let i=0;i<pxs.length;i++){ const dd=Math.abs(pxs[i]-v); if(dd<bd){bd=dd;bi=i;} } return bi; };
+  const cons = [], ss = [];
+  for(const it of items){
+    const ia = nearest(it.c[0]), ib = nearest(it.c[1]);
+    it.ia = ia; it.ib = ib;
+    if(ia===ib) continue;
+    cons.push({ a:ia, b:ib, v:it.d.value, w:1 });
+    const dp = Math.abs(pxs[ib]-pxs[ia]);
+    if(dp>0) ss.push(it.d.value/dp);
+  }
+  const s = median(ss);
+  for(let i=0;i+1<pxs.length;i++) cons.push({ a:i, b:i+1, v:(s||1)*(pxs[i+1]-pxs[i]), w:1e-4 });
+  const mm = solveLS(pxs.length, cons);
+  for(let i=0;i+1<pxs.length;i++) if(mm[i+1] < mm[i]-1e-9)
+    warnings.push(label+'軸: 節点 '+(i+1)+' と '+(i+2)+' で寸法値が逆転しています（寸法の入れ間違いの可能性）');
+  return { s: s||null, nodes: pxs.map((px,i)=>({px, mm:mm[i]})), f:null, items, label };
+}
+function makeF(ax, sFallback){
+  const s = ax.s || sFallback || 1;
+  ax.sUsed = s;
+  const nd = ax.nodes;
+  if(!nd.length){ ax.f = px=>s*px; return; }
+  ax.f = px=>{
+    if(nd.length===1) return nd[0].mm + s*(px-nd[0].px);
+    if(px<=nd[0].px) return nd[0].mm + s*(px-nd[0].px);
+    const L = nd[nd.length-1];
+    if(px>=L.px) return L.mm + s*(px-L.px);
+    let lo=0, hi=nd.length-1;
+    while(hi-lo>1){ const m=(lo+hi)>>1; if(nd[m].px<=px) lo=m; else hi=m; }
+    const a=nd[lo], b=nd[hi];
+    return a.mm + (b.mm-a.mm)*(px-a.px)/(b.px-a.px);
+  };
+}
+function computeCalibration(){
+  const warnings = [];
+  const groups = [];
+  const regs = state.regions.length ? state.regions.map(r=>({ id:r.id, name:r.name, region:r })) : [{ id:'all', name:'全体', region:null }];
+  for(const g of regs){
+    const dl = state.dims.filter(d=>dimRegion(d)===g.id);
+    const xs = calcAxis(dl.filter(d=>d.axis==='x'), 'x', warnings, 'x');
+    const ys = calcAxis(dl.filter(d=>d.axis==='y'), 'y', warnings, 'y');
+    makeF(xs, ys.s); makeF(ys, xs.s);
+    const notes = [];
+    if(!xs.nodes.length && ys.nodes.length) notes.push('x軸は寸法がないので、もう一方の軸の倍率を使用');
+    if(!ys.nodes.length && xs.nodes.length) notes.push('y軸は寸法がないので、もう一方の軸の倍率を使用');
+    const results = [];
+    for(const d of dl){
+      const ax = d.axis==='x' ? xs : ys;
+      const c = dimCoords(d, d.axis);
+      if(!c){ continue; }
+      const px = c[1]-c[0];
+      const corrected = ax.f(c[1]) - ax.f(c[0]);
+      results.push({ dim:d, px, corrected, diff: corrected - d.value });
+    }
+    groups.push({ id:g.id, name:g.name, region:g.region, x:xs, y:ys, results, notes });
+  }
+  return { groups, warnings };
+}
+
+// ---------- 補正後の図形 ----------
+function buildGeometry(){
+  const cal = computeCalibration();
+  const o = readOpts();
+  const rnd = v => (o.round>0 ? Math.round(v/o.round)*o.round : v) + 0;
+  const segs = [], texts = [], warnings = cal.warnings.slice();
+  const multi = state.regions.length > 1;
+  const items = [];
+  let skipped = 0;
+  for(const g of cal.groups) items.push({ g, lines: [] });
+  for(const l of state.lines){
+    if(!l.valid) continue;
+    let it;
+    if(state.regions.length){
+      const m = midOf(l), r = regionOfPoint(m[0],m[1]);
+      if(!r){ skipped++; continue; }
+      it = items.find(q=>q.g.id===r.id);
+    }else it = items[0];
+    if(it) it.lines.push(l);
+  }
+  if(skipped) warnings.push('範囲の外にある有効な線 '+skipped+' 本は出力しません');
+  items.sort((a,b)=>(a.g.region?a.g.region.x1:0)-(b.g.region?b.g.region.x1:0));
+  let cursor = 0;
+  for(const it of items){
+    const g = it.g;
+    const fx = px => rnd(g.x.f(px)), fy = py => -rnd(g.y.f(py));
+    const tl = it.lines.map(l=>({ l, x1:fx(l.x1), y1:fy(l.y1), x2:fx(l.x2), y2:fy(l.y2) }));
+    let shift = 0;
+    if(multi){
+      let mn = Infinity, mx = -Infinity;
+      for(const t of tl){ mn = Math.min(mn,t.x1,t.x2); mx = Math.max(mx,t.x1,t.x2); }
+      if(mn===Infinity){ mn = 0; mx = 0; }
+      shift = cursor - mn; cursor = mx + shift + 3000;
+    }
+    for(const t of tl) segs.push({ layer: t.l.manual?'MANUAL':'LINES', x1:t.x1+shift, y1:t.y1, x2:t.x2+shift, y2:t.y2 });
+    const tx = px => fx(px)+shift;
+    const tk = o.textH*0.5, off = o.textH*1.5;
+    for(const r of g.results){
+      const d = r.dim, la = lineById(d.a), lb = d.b!=null ? lineById(d.b) : null;
+      let p1, p2, rot = 0, txt = fmtNum(d.value);
+      if(d.type==='gap' && lb){
+        if(d.axis==='x'){
+          const lo = Math.max(Math.min(la.y1,la.y2), Math.min(lb.y1,lb.y2)), hi = Math.min(Math.max(la.y1,la.y2), Math.max(lb.y1,lb.y2));
+          const ym = lo<=hi ? (lo+hi)/2 : (midOf(la)[1]+midOf(lb)[1])/2;
+          p1 = [tx((la.x1+la.x2)/2), fy(ym)]; p2 = [tx((lb.x1+lb.x2)/2), fy(ym)];
+        }else{
+          const lo = Math.max(Math.min(la.x1,la.x2), Math.min(lb.x1,lb.x2)), hi = Math.min(Math.max(la.x1,la.x2), Math.max(lb.x1,lb.x2));
+          const xm = lo<=hi ? (lo+hi)/2 : (midOf(la)[0]+midOf(lb)[0])/2;
+          p1 = [tx(xm), fy((la.y1+la.y2)/2)]; p2 = [tx(xm), fy((lb.y1+lb.y2)/2)]; rot = 90;
+        }
+      }else if(d.type==='len'){
+        if(d.axis==='x'){ p1 = [tx(la.x1), fy(la.y1)+off]; p2 = [tx(la.x2), fy(la.y1)+off]; }
+        else { p1 = [tx(la.x1)+off, fy(la.y1)]; p2 = [tx(la.x1)+off, fy(la.y2)]; rot = 90; }
+      }else continue;
+      segs.push({ layer:'DIMS', x1:p1[0], y1:p1[1], x2:p2[0], y2:p2[1] });
+      for(const p of [p1,p2]){
+        if(rot===0) segs.push({ layer:'DIMS', x1:p[0]-tk/2, y1:p[1]-tk/2, x2:p[0]+tk/2, y2:p[1]+tk/2 });
+        else segs.push({ layer:'DIMS', x1:p[0]-tk/2, y1:p[1]-tk/2, x2:p[0]+tk/2, y2:p[1]+tk/2 });
+      }
+      const cx = (p1[0]+p2[0])/2, cy = (p1[1]+p2[1])/2;
+      if(rot===0) texts.push({ x:cx, y:cy+o.textH*0.3, h:o.textH, rot:0, text:txt });
+      else texts.push({ x:cx-o.textH*0.3, y:cy, h:o.textH, rot:90, text:txt });
+    }
+  }
+  return { segs, texts, warnings, cal, opts:o };
+}
+
+// ---------- DXF ----------
+function exportDXFText(){
+  const geo = buildGeometry();
+  const o = geo.opts;
+  const k = o.unit==='paper' ? 1/o.N : 1;
+  const f = v => { const r = Math.round(v*k*1000)/1000 + 0; return String(r); };
+  let mnx=Infinity,mny=Infinity,mxx=-Infinity,mxy=-Infinity;
+  const ext = (x,y)=>{ mnx=Math.min(mnx,x); mny=Math.min(mny,y); mxx=Math.max(mxx,x); mxy=Math.max(mxy,y); };
+  for(const s of geo.segs){ ext(s.x1,s.y1); ext(s.x2,s.y2); }
+  for(const t of geo.texts) ext(t.x,t.y);
+  if(mnx===Infinity){ mnx=mny=mxx=mxy=0; }
+  const out = [];
+  const g = (c,v)=>{ out.push(String(c)); out.push(String(v)); };
+  g(0,'SECTION'); g(2,'HEADER');
+  g(9,'$ACADVER'); g(1,'AC1009');
+  g(9,'$EXTMIN'); g(10,f(mnx)); g(20,f(mny)); g(30,0);
+  g(9,'$EXTMAX'); g(10,f(mxx)); g(20,f(mxy)); g(30,0);
+  g(0,'ENDSEC');
+  g(0,'SECTION'); g(2,'TABLES');
+  g(0,'TABLE'); g(2,'LTYPE'); g(70,1);
+  g(0,'LTYPE'); g(2,'CONTINUOUS'); g(70,0); g(3,'Solid line'); g(72,65); g(73,0); g(40,0.0);
+  g(0,'ENDTAB');
+  g(0,'TABLE'); g(2,'LAYER'); g(70,3);
+  for(const [n,c] of [['LINES',7],['DIMS',2],['MANUAL',3]]){ g(0,'LAYER'); g(2,n); g(70,0); g(62,c); g(6,'CONTINUOUS'); }
+  g(0,'ENDTAB');
+  g(0,'ENDSEC');
+  g(0,'SECTION'); g(2,'ENTITIES');
+  for(const s of geo.segs){
+    g(0,'LINE'); g(8,s.layer);
+    g(10,f(s.x1)); g(20,f(s.y1)); g(30,0);
+    g(11,f(s.x2)); g(21,f(s.y2)); g(31,0);
+  }
+  for(const t of geo.texts){
+    g(0,'TEXT'); g(8,'DIMS');
+    g(10,f(t.x)); g(20,f(t.y)); g(30,0);
+    g(40,f(t.h)); g(1,t.text);
+    if(t.rot) g(50,t.rot);
+    g(72,1);
+    g(11,f(t.x)); g(21,f(t.y)); g(31,0);
+  }
+  g(0,'ENDSEC'); g(0,'EOF');
+  return out.join('\r\n') + '\r\n';
+}
+function downloadBlob(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function doExport(){
+  if(!state.lines.some(l=>l.valid)){ setMsg('有効な線がありません'); return; }
+  const txt = exportDXFText();
+  downloadBlob(new Blob([txt], { type:'application/dxf' }), imgName + '_補正.dxf');
+  setMsg('DXFを書き出しました');
+}
+
+// ---------- 寸法 ----------
+function addDim(o){
+  const la = lineById(o.a);
+  if(!la) throw new Error('線 a が見つかりません');
+  let lb = null, axis;
+  if(o.type==='gap'){
+    lb = lineById(o.b);
+    if(!lb) throw new Error('線 b が見つかりません');
+    if(la.orient!==lb.orient || la.orient==='d') throw new Error('平行な縦線か横線を指定してください');
+    axis = la.orient==='v' ? 'x' : 'y';
+  }else if(o.type==='len'){
+    if(la.orient==='d') throw new Error('斜め線の長さは入力できません');
+    axis = la.orient==='h' ? 'x' : 'y';
+  }else throw new Error('type は gap か len');
+  const value = Number(o.value);
+  if(!(value>0)) throw new Error('寸法値は正の数にしてください');
+  pushUndo();
+  la.valid = true; if(lb) lb.valid = true;
+  const d = { id:nextId++, type:o.type, axis, a:la.id, b:lb?lb.id:null, value };
+  state.dims.push(d);
+  refresh();
+  return d;
+}
+function toggleLine(id){
+  const l = lineById(id);
+  if(!l) throw new Error('線が見つかりません');
+  pushUndo(); l.valid = !l.valid; refresh(); return l.valid;
+}
+function cancelPending(){
+  pending = null; $('pendingBox').style.display = 'none';
+}
+function startPending(p){
+  pending = p;
+  $('pendingBox').style.display = 'block';
+  $('pendingText').textContent = p.type==='gap' ? '2本の線の間隔（'+(p.axis==='x'?'x':'y')+'軸）の寸法値を入力' : 'この線の長さ（'+(p.axis==='x'?'x':'y')+'軸）の寸法値を入力';
+  $('dimValue').value = ''; $('dimValue').focus();
+}
+function confirmPending(){
+  if(!pending) return;
+  const v = parseFloat($('dimValue').value);
+  if(!(v>0)){ setMsg('寸法値を正の数で入力してください'); return; }
+  try{
+    addDim({ type:pending.type, a:pending.a, b:pending.b, value:v });
+    setMsg('寸法を追加しました');
+  }catch(e){ setMsg(e.message); }
+  cancelPending(); dimFirst = null; refresh();
+}
+function startLen(){
+  if(dimFirst==null){ setMsg('先に1本目の線を「寸法」モードでクリックしてください'); return; }
+  const l = lineById(dimFirst);
+  if(!l) return;
+  if(l.orient==='d'){ setMsg('斜め線の長さは入力できません'); return; }
+  startPending({ type:'len', a:l.id, b:null, axis:l.orient==='h'?'x':'y' });
+}
+
+// ---------- 表示 ----------
+const cv = $('cv'), ctx = cv.getContext('2d');
+function resizeCanvas(){
+  const w = $('canvasWrap').clientWidth, h = $('canvasWrap').clientHeight, dpr = window.devicePixelRatio||1;
+  cv.width = Math.max(1,w*dpr|0); cv.height = Math.max(1,h*dpr|0);
+  draw();
+}
+function fitView(){
+  const w = $('canvasWrap').clientWidth, h = $('canvasWrap').clientHeight;
+  if(!imgW) return;
+  view.s = Math.min(w/imgW, h/imgH)*0.96;
+  view.ox = (w - imgW*view.s)/2; view.oy = (h - imgH*view.s)/2;
+}
+function toScreen(x,y){ return [x*view.s+view.ox, y*view.s+view.oy]; }
+function toImage(sx,sy){ return [(sx-view.ox)/view.s, (sy-view.oy)/view.s]; }
+function dimGeomPx(d){
+  const la = lineById(d.a), lb = d.b!=null ? lineById(d.b) : null;
+  if(!la) return null;
+  const off = 14/view.s;
+  if(d.type==='gap' && lb){
+    if(d.axis==='x'){
+      const lo = Math.max(Math.min(la.y1,la.y2), Math.min(lb.y1,lb.y2)), hi = Math.min(Math.max(la.y1,la.y2), Math.max(lb.y1,lb.y2));
+      const ym = lo<=hi ? (lo+hi)/2 : (midOf(la)[1]+midOf(lb)[1])/2;
+      return { p1:[(la.x1+la.x2)/2, ym], p2:[(lb.x1+lb.x2)/2, ym], vertical:false };
+    }
+    const lo = Math.max(Math.min(la.x1,la.x2), Math.min(lb.x1,lb.x2)), hi = Math.min(Math.max(la.x1,la.x2), Math.max(lb.x1,lb.x2));
+    const xm = lo<=hi ? (lo+hi)/2 : (midOf(la)[0]+midOf(lb)[0])/2;
+    return { p1:[xm,(la.y1+la.y2)/2], p2:[xm,(lb.y1+lb.y2)/2], vertical:true };
+  }
+  if(d.type==='len'){
+    if(d.axis==='x') return { p1:[la.x1, la.y1-off], p2:[la.x2, la.y1-off], vertical:false };
+    return { p1:[la.x1+off, la.y1], p2:[la.x1+off, la.y2], vertical:true };
+  }
+  return null;
+}
+function arrow(a,b){
+  const [x1,y1] = toScreen(a[0],a[1]), [x2,y2] = toScreen(b[0],b[1]);
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+  const ang = Math.atan2(y2-y1,x2-x1), L = 9;
+  for(const [px,py,sg] of [[x1,y1,1],[x2,y2,-1]]){
+    ctx.beginPath();
+    ctx.moveTo(px,py);
+    ctx.lineTo(px+sg*L*Math.cos(ang-0.4), py+sg*L*Math.sin(ang-0.4));
+    ctx.moveTo(px,py);
+    ctx.lineTo(px+sg*L*Math.cos(ang+0.4), py+sg*L*Math.sin(ang+0.4));
+    ctx.stroke();
+  }
+}
+function isVisible(l){ return l.valid || showDetected; }
+function draw(){
+  const dpr = window.devicePixelRatio||1;
+  const W = cv.width/dpr, H = cv.height/dpr;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle = '#555'; ctx.fillRect(0,0,W,H);
+  $('zoomLabel').textContent = Math.round(view.s*100)+'%';
+  if(!img){
+    ctx.fillStyle = '#ddd'; ctx.font = '16px "Yu Gothic UI","Meiryo",sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('画像を読み込んでください（ファイル選択、またはここにドラッグ＆ドロップ）', W/2, H/2);
+    return;
+  }
+  ctx.save();
+  ctx.imageSmoothingEnabled = view.s < 1;
+  ctx.fillStyle = '#fff'; ctx.fillRect(view.ox, view.oy, imgW*view.s, imgH*view.s);
+  ctx.globalAlpha = $('imgAlpha').value/100;
+  ctx.drawImage(offCanvas, view.ox, view.oy, imgW*view.s, imgH*view.s);
+  ctx.restore();
+  // 範囲
+  ctx.save();
+  ctx.setLineDash([6,4]); ctx.lineWidth = 1.5; ctx.strokeStyle = '#ff9800'; ctx.fillStyle = '#ff9800';
+  ctx.font = '13px "Yu Gothic UI","Meiryo",sans-serif'; ctx.textAlign = 'left';
+  for(const r of state.regions){
+    const [x1,y1] = toScreen(r.x1,r.y1), [x2,y2] = toScreen(r.x2,r.y2);
+    ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+    ctx.fillText(r.name, x1+4, y1+14);
+  }
+  ctx.restore();
+  // 線
+  ctx.lineCap = 'butt';
+  const drawLine = (l, color, w)=>{
+    const [x1,y1] = toScreen(l.x1,l.y1), [x2,y2] = toScreen(l.x2,l.y2);
+    ctx.strokeStyle = color; ctx.lineWidth = w;
+    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+  };
+  const hl = new Set();
+  if(highlightDim!=null){ const d = state.dims.find(q=>q.id===highlightDim); if(d){ hl.add(d.a); if(d.b!=null) hl.add(d.b); } }
+  for(const l of state.lines) if(!l.valid && showDetected) drawLine(l,'rgba(0,140,255,0.55)',1.5);
+  for(const l of state.lines) if(l.valid) drawLine(l,'#ff2d95',3);
+  for(const l of state.lines){
+    if(l.id===dimFirst) drawLine(l,'#12c23a',5);
+    else if(hl.has(l.id)) drawLine(l,'#ffd400',5);
+    else if(l.id===hoverId && isVisible(l)) drawLine(l, l.valid?'#ff2d95':'#0a6cff', 5);
+  }
+  if(pending){ const l = lineById(pending.a); if(l) drawLine(l,'#12c23a',5); const l2 = pending.b!=null?lineById(pending.b):null; if(l2) drawLine(l2,'#12c23a',5); }
+  // 寸法
+  ctx.font = 'bold 14px "Yu Gothic UI","Meiryo",sans-serif'; ctx.textAlign = 'center';
+  for(const d of state.dims){
+    const gm = dimGeomPx(d);
+    if(!gm) continue;
+    ctx.strokeStyle = '#0a9a2a'; ctx.fillStyle = '#0a7a22'; ctx.lineWidth = 1.5;
+    arrow(gm.p1, gm.p2);
+    const [cx,cy] = toScreen((gm.p1[0]+gm.p2[0])/2, (gm.p1[1]+gm.p2[1])/2);
+    ctx.save();
+    ctx.translate(cx,cy);
+    if(gm.vertical) ctx.rotate(-Math.PI/2);
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.strokeText(fmtNum(d.value), 0, -4);
+    ctx.fillText(fmtNum(d.value), 0, -4);
+    ctx.restore();
+  }
+  // 操作中の描画
+  if(drag && drag.moved && (drag.mode==='select'||drag.mode==='region')){
+    const x = Math.min(drag.x0,mouse.x), y = Math.min(drag.y0,mouse.y), w = Math.abs(mouse.x-drag.x0), h = Math.abs(mouse.y-drag.y0);
+    ctx.save();
+    ctx.setLineDash([5,4]); ctx.lineWidth = 1.5;
+    ctx.strokeStyle = drag.mode==='region' ? '#ff9800' : '#222'; ctx.strokeRect(x,y,w,h);
+    ctx.restore();
+  }
+  if(mode==='add' && addP1 && mouse.inside){
+    const [a,b] = toImage(mouse.x,mouse.y);
+    let q = [a,b];
+    if(window._shift){ q = Math.abs(a-addP1[0])>=Math.abs(b-addP1[1]) ? [a,addP1[1]] : [addP1[0],b]; }
+    ctx.strokeStyle = '#ff2d95'; ctx.lineWidth = 2; ctx.setLineDash([4,3]);
+    const [x1,y1] = toScreen(addP1[0],addP1[1]), [x2,y2] = toScreen(q[0],q[1]);
+    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); ctx.setLineDash([]);
+  }
+}
+
+// ---------- プレビュー ----------
+function drawPreview(){
+  const pc = $('pcv'), pw = $('canvasWrap').clientWidth, ph = $('canvasWrap').clientHeight, dpr = window.devicePixelRatio||1;
+  pc.width = pw*dpr|0; pc.height = ph*dpr|0;
+  const c = pc.getContext('2d');
+  c.setTransform(dpr,0,0,dpr,0,0);
+  c.fillStyle = '#1d232b'; c.fillRect(0,0,pw,ph);
+  const geo = buildGeometry();
+  let mnx=Infinity,mny=Infinity,mxx=-Infinity,mxy=-Infinity;
+  for(const s of geo.segs){ mnx=Math.min(mnx,s.x1,s.x2); mxx=Math.max(mxx,s.x1,s.x2); mny=Math.min(mny,s.y1,s.y2); mxy=Math.max(mxy,s.y1,s.y2); }
+  c.fillStyle = '#ddd'; c.font = '13px "Yu Gothic UI","Meiryo",sans-serif'; c.textAlign = 'left';
+  if(mnx===Infinity){ c.fillText('補正後のプレビュー: 有効な線がありません。', 20, 30); return; }
+  c.fillText('補正後のプレビュー（mm 座標、幅 '+fmtNum(mxx-mnx)+' mm、高さ '+fmtNum(mxy-mny)+' mm）', 20, 30);
+  const m = 50;
+  const sc = Math.min((pw-2*m)/Math.max(1,mxx-mnx), (ph-2*m-20)/Math.max(1,mxy-mny));
+  const X = x=>m+(x-mnx)*sc, Y = y=>ph-m-(y-mny)*sc;
+  const col = { LINES:'#ff2d95', DIMS:'#ffd400', MANUAL:'#3ddc6a' };
+  c.lineWidth = 1.2;
+  for(const s of geo.segs){ c.strokeStyle = col[s.layer]||'#fff'; c.beginPath(); c.moveTo(X(s.x1),Y(s.y1)); c.lineTo(X(s.x2),Y(s.y2)); c.stroke(); }
+  c.fillStyle = '#ffd400'; c.textAlign = 'center';
+  for(const t of geo.texts){
+    c.save(); c.translate(X(t.x),Y(t.y)); if(t.rot) c.rotate(-Math.PI/2);
+    c.font = Math.max(9,t.h*sc)+'px sans-serif'; c.fillText(t.text,0,0); c.restore();
+  }
+}
+function updatePreview(){
+  const on = $('chkPreview').checked;
+  $('preview').style.display = on ? 'block' : 'none';
+  if(on) drawPreview();
+}
+
+// ---------- 当たり判定 ----------
+function distToSeg(px,py,x1,y1,x2,y2){
+  const dx = x2-x1, dy = y2-y1, L = dx*dx+dy*dy;
+  let t = L>0 ? ((px-x1)*dx+(py-y1)*dy)/L : 0;
+  t = Math.max(0,Math.min(1,t));
+  const cx = x1+t*dx, cy = y1+t*dy;
+  return Math.hypot(px-cx,py-cy);
+}
+function hitTest(sx,sy){
+  let best = null, bd = 6;
+  for(const l of state.lines){
+    if(!isVisible(l)) continue;
+    const [x1,y1] = toScreen(l.x1,l.y1), [x2,y2] = toScreen(l.x2,l.y2);
+    if(sx<Math.min(x1,x2)-6 || sx>Math.max(x1,x2)+6 || sy<Math.min(y1,y2)-6 || sy>Math.max(y1,y2)+6) continue;
+    const d = distToSeg(sx,sy,x1,y1,x2,y2);
+    if(d<=bd){ bd = d; best = l; }
+  }
+  return best;
+}
+
+// ---------- 画面の更新 ----------
+function refresh(){
+  const valid = state.lines.filter(l=>l.valid).length;
+  $('stLines').textContent = '線 '+state.lines.length+' 本 / 有効 '+valid+' 本 / 寸法 '+state.dims.length+' 件 / 範囲 '+state.regions.length+' 件';
+  let cal = null;
+  try{ cal = computeCalibration(); }catch(e){ $('warns').textContent = '計算エラー: '+e.message; }
+  // 寸法表
+  const tb = $('dimTable').querySelector('tbody'); tb.innerHTML = '';
+  const resMap = new Map();
+  if(cal) for(const g of cal.groups) for(const r of g.results) resMap.set(r.dim.id, r);
+  state.dims.forEach((d,i)=>{
+    const r = resMap.get(d.id);
+    const tr = document.createElement('tr'); tr.dataset.id = d.id;
+    if(d.id===highlightDim) tr.className = 'sel';
+    const px = r ? r.px : null;
+    tr.innerHTML = '<td>'+(i+1)+'</td><td>'+(d.type==='gap'?'間隔':'長さ')+'</td><td>'+d.axis+'</td><td>'+fmtNum(d.value)+'</td><td>'+(px==null?'-':px.toFixed(1))+'</td><td>'+(r?r.corrected.toFixed(1):'-')+'</td><td>'+(r?r.diff.toFixed(1):'-')+'</td><td><button data-del="'+d.id+'">削除</button></td>';
+    tb.appendChild(tr);
+  });
+  // 範囲表
+  const rb = $('regionTable').querySelector('tbody'); rb.innerHTML = '';
+  for(const r of state.regions){
+    const tr = document.createElement('tr');
+    const td = document.createElement('td'); td.className = 'l';
+    const inp = document.createElement('input'); inp.type = 'text'; inp.value = r.name; inp.style.width = '150px'; inp.dataset.rid = r.id;
+    td.appendChild(inp); tr.appendChild(td);
+    const td2 = document.createElement('td'); td2.innerHTML = '<button data-delr="'+r.id+'">削除</button>'; tr.appendChild(td2);
+    rb.appendChild(tr);
+  }
+  // 結果
+  const box = $('calcResult'); box.innerHTML = '';
+  const add = (t,cls)=>{ const d = document.createElement('div'); d.textContent = t; if(cls) d.className = cls; box.appendChild(d); };
+  const warns = [];
+  if(cal){
+    for(const g of cal.groups){
+      if(state.regions.length) add('【'+g.name+'】');
+      for(const ax of [g.x,g.y]){
+        add(ax.label+'軸: 倍率 '+(ax.sUsed==null?'-':ax.sUsed.toPrecision(5))+' mm/px、節点 '+ax.nodes.length+' 個'+(ax.nodes.length?'':'（寸法なし）'));
+      }
+      for(const n of g.notes) add(n,'warn');
+      for(const r of g.results) add('寸法 #'+(state.dims.indexOf(r.dim)+1)+' の差: '+r.diff.toFixed(1)+' mm');
+    }
+    for(const w of cal.warnings) warns.push(w);
+    const un = state.dims.filter(d=>dimRegion(d)===null).length;
+    if(un) warns.push('範囲の外にある寸法 '+un+' 件は計算に使われません');
+  }
+  $('warns').textContent = warns.join(' / ');
+  updatePreview();
+  draw();
+}
+
+// ---------- 操作 ----------
+function setMode(m){
+  mode = m; addP1 = null; dimFirst = null; cancelPending();
+  document.querySelectorAll('#toolbar [data-mode]').forEach(b=>b.classList.toggle('active', b.dataset.mode===m));
+  const hints = {
+    select:'線をクリックで有効/無効、ドラッグで囲んで有効（Alt で無効）',
+    dim:'1本目の線→平行な2本目の線。1本目だけ選んで「この線の長さ」または Enter',
+    add:'2点クリックで線を追加（Shift で水平・垂直）',
+    region:'四角をドラッグして範囲（図）を作成'
+  };
+  $('hint').textContent = hints[m];
+  refresh();
+}
+function handleClick(sx,sy,e){
+  if(!img) return;
+  const [ix,iy] = toImage(sx,sy);
+  if(mode==='select'){
+    const l = hitTest(sx,sy);
+    if(l){ pushUndo(); l.valid = !l.valid; refresh(); }
+  }else if(mode==='dim'){
+    if(pending) return;
+    const l = hitTest(sx,sy);
+    if(!l){ dimFirst = null; refresh(); return; }
+    if(dimFirst==null){ dimFirst = l.id; setMsg('1本目を選びました。2本目の平行な線をクリック、または「この線の長さ」'); refresh(); return; }
+    if(l.id===dimFirst){ dimFirst = null; refresh(); return; }
+    const a = lineById(dimFirst);
+    if(a.orient==='d' || l.orient!==a.orient){ setMsg('平行な縦線どうし、または横線どうしを選んでください'); return; }
+    startPending({ type:'gap', a:a.id, b:l.id, axis:a.orient==='v'?'x':'y' });
+    refresh();
+  }else if(mode==='add'){
+    let p = [ix,iy];
+    if(!addP1){ addP1 = p; draw(); return; }
+    if(e.shiftKey){ p = Math.abs(ix-addP1[0])>=Math.abs(iy-addP1[1]) ? [ix,addP1[1]] : [addP1[0],iy]; }
+    if(Math.hypot(p[0]-addP1[0],p[1]-addP1[1])<1){ addP1 = null; draw(); return; }
+    const x1=addP1[0],y1=addP1[1],x2=p[0],y2=p[1];
+    const orient = Math.abs(y1-y2)<1e-6 ? 'h' : Math.abs(x1-x2)<1e-6 ? 'v' : 'd';
+    pushUndo();
+    state.lines.push({ id:nextId++, x1:Math.min(x1,x2), y1:orient==='v'?Math.min(y1,y2):y1, x2:Math.max(x1,x2), y2:orient==='v'?Math.max(y1,y2):y2, orient, thick:1, valid:true, manual:true });
+    if(orient==='d'){ const l = state.lines[state.lines.length-1]; l.x1=x1; l.y1=y1; l.x2=x2; l.y2=y2; }
+    addP1 = null; refresh();
+  }
+}
+function handleRect(x0,y0,x1,y1,e){
+  const [a,b] = toImage(Math.min(x0,x1),Math.min(y0,y1)), [c,d] = toImage(Math.max(x0,x1),Math.max(y0,y1));
+  if(mode==='select'){
+    const v = !e.altKey;
+    const hit = state.lines.filter(l=>isVisible(l) && Math.min(l.x1,l.x2)>=a && Math.max(l.x1,l.x2)<=c && Math.min(l.y1,l.y2)>=b && Math.max(l.y1,l.y2)<=d && l.valid!==v);
+    if(hit.length){ pushUndo(); for(const l of hit) l.valid = v; refresh(); }
+  }else if(mode==='region'){
+    if(c-a<5 || d-b<5) return;
+    pushUndo();
+    state.regions.push({ id:nextId++, name:'図'+(state.regions.length+1), x1:a, y1:b, x2:c, y2:d });
+    refresh();
+  }
+}
+function setupEvents(){
+  const wrap = $('canvasWrap');
+  const pos = e=>{ const r = cv.getBoundingClientRect(); return [e.clientX-r.left, e.clientY-r.top]; };
+  cv.addEventListener('contextmenu', e=>e.preventDefault());
+  cv.addEventListener('mousedown', e=>{
+    const [x,y] = pos(e);
+    if(e.button===1 || e.button===2 || spaceDown){
+      panning = { x, y, ox:view.ox, oy:view.oy }; e.preventDefault(); return;
+    }
+    if(e.button===0) drag = { mode, x0:x, y0:y, moved:false };
+  });
+  window.addEventListener('mousemove', e=>{
+    const [x,y] = pos(e);
+    mouse.x = x; mouse.y = y;
+    mouse.inside = x>=0 && y>=0 && x<=cv.clientWidth && y<=cv.clientHeight;
+    window._shift = e.shiftKey;
+    if(panning){ view.ox = panning.ox + x - panning.x; view.oy = panning.oy + y - panning.y; draw(); return; }
+    if(drag){ if(Math.hypot(x-drag.x0,y-drag.y0)>4) drag.moved = true; draw(); return; }
+    if(mouse.inside){
+      const h = hitTest(x,y), id = h?h.id:null;
+      if(id!==hoverId){ hoverId = id; }
+      if(mode==='add' && addP1) draw(); else draw();
+    }
+  });
+  window.addEventListener('mouseup', e=>{
+    if(panning){ panning = null; return; }
+    if(drag && e.button===0){
+      const d = drag; drag = null;
+      const [x,y] = pos(e);
+      if(!d.moved) handleClick(x,y,e);
+      else if(d.mode==='select' || d.mode==='region') handleRect(d.x0,d.y0,x,y,e);
+      draw();
+    }
+  });
+  cv.addEventListener('mouseleave', ()=>{ mouse.inside = false; hoverId = null; draw(); });
+  cv.addEventListener('wheel', e=>{
+    e.preventDefault();
+    const [x,y] = pos(e);
+    const f = e.deltaY<0 ? 1.15 : 1/1.15;
+    const ns = Math.max(0.02, Math.min(80, view.s*f));
+    const k = ns/view.s;
+    view.ox = x - (x-view.ox)*k; view.oy = y - (y-view.oy)*k; view.s = ns;
+    draw();
+  }, { passive:false });
+  wrap.addEventListener('dragover', e=>{ e.preventDefault(); });
+  wrap.addEventListener('drop', e=>{ e.preventDefault(); if(e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]); });
+  window.addEventListener('keydown', e=>{
+    const inField = /INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName||'');
+    if(e.key==='Shift') window._shift = true;
+    if((e.ctrlKey||e.metaKey) && (e.key==='z'||e.key==='Z')){ e.preventDefault(); undo(); return; }
+    if(e.key===' ' && !inField){ spaceDown = true; e.preventDefault(); }
+    if(e.key==='Escape'){ cancelPending(); dimFirst = null; addP1 = null; drag = null; setMsg(''); refresh(); }
+    if(e.key==='Enter' && !inField && mode==='dim' && dimFirst!=null && !pending){ startLen(); }
+  });
+  window.addEventListener('keyup', e=>{ if(e.key===' ') spaceDown = false; if(e.key==='Shift') window._shift = false; });
+  window.addEventListener('resize', ()=>{ resizeCanvas(); updatePreview(); });
+  new ResizeObserver(()=>{ resizeCanvas(); }).observe(wrap);
+
+  document.querySelectorAll('#toolbar [data-mode]').forEach(b=>b.addEventListener('click', ()=>setMode(b.dataset.mode)));
+  $('btnFit').onclick = ()=>{ fitView(); draw(); };
+  $('btnUndo').onclick = undo;
+  $('fileImg').onchange = e=>{ loadFile(e.target.files[0]); e.target.value = ''; };
+  $('btnDetect').onclick = ()=>{ try{ detect(); setMsg('検出しました: '+state.lines.length+' 本'); }catch(e){ setMsg(e.message); } };
+  $('btnAllOn').onclick = ()=>{ pushUndo(); state.lines.forEach(l=>{ if(isVisible(l)) l.valid = true; }); refresh(); };
+  $('btnAllOff').onclick = ()=>{ pushUndo(); state.lines.forEach(l=>l.valid = false); refresh(); };
+  $('btnToggleDet').onclick = ()=>{ showDetected = !showDetected; draw(); };
+  $('imgAlpha').oninput = draw;
+  $('btnLen').onclick = startLen;
+  $('btnDimOk').onclick = confirmPending;
+  $('btnDimCancel').onclick = ()=>{ cancelPending(); dimFirst = null; refresh(); };
+  $('dimValue').addEventListener('keydown', e=>{
+    if(e.key==='Enter'){ e.preventDefault(); confirmPending(); }
+    else if(e.key==='Escape'){ cancelPending(); dimFirst = null; refresh(); }
+  });
+  $('dimTable').addEventListener('click', e=>{
+    const del = e.target.closest('[data-del]');
+    if(del){
+      pushUndo(); const id = +del.dataset.del;
+      state.dims = state.dims.filter(d=>d.id!==id);
+      if(highlightDim===id) highlightDim = null;
+      refresh(); return;
+    }
+    const tr = e.target.closest('tr[data-id]');
+    if(tr){ highlightDim = +tr.dataset.id; refresh(); }
+  });
+  $('regionTable').addEventListener('click', e=>{
+    const del = e.target.closest('[data-delr]');
+    if(del){ pushUndo(); const id = +del.dataset.delr; state.regions = state.regions.filter(r=>r.id!==id); refresh(); }
+  });
+  $('regionTable').addEventListener('change', e=>{
+    const t = e.target;
+    if(t.dataset && t.dataset.rid){ const r = state.regions.find(q=>q.id===+t.dataset.rid); if(r){ pushUndo(); r.name = t.value; refresh(); } }
+  });
+  for(const id of ['oRound','oUnit','oN','oTextH']) $(id).addEventListener('change', updatePreview);
+  $('chkPreview').onchange = updatePreview;
+  $('btnClosePreview').onclick = ()=>{ $('chkPreview').checked = false; updatePreview(); };
+  $('btnExport').onclick = doExport;
+  $('btnSave').onclick = saveWork;
+  $('btnOpen').onclick = ()=>$('fileWork').click();
+  $('fileWork').onchange = e=>{ const f = e.target.files[0]; e.target.value = ''; if(f) openWork(f); };
+}
+
+// ---------- 保存・読み込み ----------
+function saveWork(){
+  if(!img){ setMsg('画像がありません'); return; }
+  readParams();
+  const data = {
+    app:'線起こしアプリ', version:1, name:imgName, image:imgDataURL,
+    params:state.params, lines:state.lines, dims:state.dims, regions:state.regions, nextId,
+    options:readOpts()
+  };
+  downloadBlob(new Blob([JSON.stringify(data)], { type:'application/json' }), imgName + '_作業.json');
+  setMsg('作業を保存しました');
+}
+function openWork(f){
+  const r = new FileReader();
+  r.onload = async ()=>{
+    try{
+      const data = JSON.parse(r.result);
+      if(!data.image) throw new Error('画像が含まれていません');
+      await loadImageFromDataURL(data.image, data.name||'image');
+      imgName = data.name || imgName;
+      Object.assign(state.params, data.params||{}); writeParams();
+      state.lines = data.lines||[]; state.dims = data.dims||[]; state.regions = data.regions||[];
+      nextId = data.nextId || (1 + Math.max(0, ...state.lines.map(l=>l.id), ...state.dims.map(d=>d.id), ...state.regions.map(q=>q.id)));
+      const o = data.options;
+      if(o){ $('oRound').value = String(o.round); $('oUnit').value = o.unit; $('oN').value = o.N; $('oTextH').value = o.textH; }
+      undoStack = [];
+      refresh(); setMsg('作業を開きました');
+    }catch(e){ setMsg('作業を開けません: '+e.message); }
+  };
+  r.readAsText(f);
+}
+
+// ---------- 試験用の入口 ----------
+window.app = {
+  loadImageFromURL, detect, state, computeCalibration, exportDXFText,
+  toggleLine, addDim
+};
+
+setupEvents();
+writeParams();
+resizeCanvas();
+setMode('select');
+})();
+</script>
+</body>
+</html>
