@@ -72,11 +72,22 @@ td.l{text-align:left}
     <label>線の途切れを無視 px (gapMax)</label><input type="number" id="pGapMax" value="2">
     <label>最大の太さ px (maxThick)</label><input type="number" id="pMaxThick" value="6">
     <label>破線をつなぐ px (joinGap)</label><input type="number" id="pJoinGap" value="8">
+    <label>曲線の許容 px</label><input type="number" step="0.1" id="pCurveTol" value="1.5">
+    <label>小さすぎる塊 px</label><input type="number" id="pMinBlob" value="12">
    </div>
+   <div><label><input type="checkbox" id="chkCurve" checked> 斜め線・曲線も検出</label></div>
    <button id="btnDetect">検出</button>
 
    <h3>2. 有効な線を選ぶ</h3>
-   <div class="desc">「選択」モードで線をクリックすると有効（ピンク）/無効が切り替わります。ドラッグで囲むとまとめて有効（Alt で無効）。「線を追加」は2点クリック（Shift で水平・垂直）。</div>
+   <div class="desc">「選択」モードで線をクリックすると有効（ピンク）/無効が切り替わります。ドラッグで囲むとまとめて有効（Alt で無効）。「線を追加」は種類を選んで描きます（直線は2点クリック、Shift で水平・垂直）。</div>
+   <div>線を追加の種類
+    <select id="addKind">
+     <option value="line">直線（2点）</option>
+     <option value="arc">円弧（始点・途中・終点の3点）</option>
+     <option value="circle">円（中心→円周の2点）</option>
+     <option value="poly">折れ線（クリックで点を足し、ダブルクリックか Enter で終了）</option>
+    </select>
+   </div>
    <div>
     <button id="btnAllOn">全部有効</button>
     <button id="btnAllOff">全部無効</button>
@@ -94,8 +105,10 @@ td.l{text-align:left}
    </div>
    <button id="btnLen">この線の長さ</button>
    <table id="dimTable"><thead><tr><th>#</th><th>種類</th><th>軸</th><th>入力mm</th><th>画像px</th><th>補正mm</th><th>差mm</th><th></th></tr></thead><tbody></tbody></table>
+   <div class="desc" style="margin-top:6px">参考の長さ（補正後。有効な斜め線の長さ、円弧・円の半径。制約にはしません）</div>
+   <div id="refBox" class="desc"></div>
 
-   <h3>4. 補正とDXF書き出し</h3>
+   <h3>4.補正とDXF書き出し</h3>
    <div class="desc">縦寸法がぶつかる複数図は、「範囲」モードで四角をドラッグして図を分けます。</div>
    <table id="regionTable"><thead><tr><th>範囲名</th><th></th></tr></thead><tbody></tbody></table>
    <div class="prm" style="grid-template-columns:1fr 110px;margin-top:4px">
@@ -127,7 +140,7 @@ const $ = id => document.getElementById(id);
 // ---------- 状態 ----------
 const state = {
   lines: [], dims: [], regions: [],
-  params: { threshold:150, minLen:15, gapMax:2, maxThick:6, joinGap:8 }
+  params: { threshold:150, minLen:15, gapMax:2, maxThick:6, joinGap:8, curveTol:1.5, minBlob:12, curve:true }
 };
 let nextId = 1;
 let img = null, imgW = 0, imgH = 0, gray = null, imgName = 'image', imgDataURL = '';
@@ -136,7 +149,7 @@ let view = { s:1, ox:0, oy:0 };
 let mode = 'select';
 let showDetected = true;
 let hoverId = null, highlightDim = null, dimFirst = null, pending = null;
-let addP1 = null;
+let addP1 = null, addPts = [];
 let mouse = { x:0, y:0, inside:false };
 let drag = null, panning = null, spaceDown = false;
 let undoStack = [];
@@ -163,11 +176,13 @@ function readParams(){
   const g = (id,d)=>{ const v=parseFloat($(id).value); return isNaN(v)?d:v; };
   p.threshold = g('pThreshold',150); p.minLen = g('pMinLen',15); p.gapMax = g('pGapMax',2);
   p.maxThick = g('pMaxThick',6); p.joinGap = g('pJoinGap',8);
+  p.curveTol = g('pCurveTol',1.5); p.minBlob = g('pMinBlob',12); p.curve = $('chkCurve').checked;
 }
 function writeParams(){
   const p = state.params;
   $('pThreshold').value=p.threshold; $('pMinLen').value=p.minLen; $('pGapMax').value=p.gapMax;
   $('pMaxThick').value=p.maxThick; $('pJoinGap').value=p.joinGap;
+  $('pCurveTol').value=p.curveTol; $('pMinBlob').value=p.minBlob; $('chkCurve').checked = p.curve!==false;
 }
 
 // ---------- 元に戻す ----------
@@ -182,7 +197,7 @@ function undo(){
   if(!undoStack.length){ setMsg('これ以上元に戻せません'); return; }
   const s = JSON.parse(undoStack.pop());
   state.lines = s.lines; state.dims = s.dims; state.regions = s.regions; nextId = Math.max(nextId, s.nextId);
-  cancelPending(); dimFirst = null; addP1 = null;
+  cancelPending(); dimFirst = null; addP1 = null; addPts = [];
   refresh();
 }
 
@@ -201,7 +216,7 @@ function setImage(image, name, dataURL){
   offCanvas = c;
   if(!imgDataURL){ try{ imgDataURL = c.toDataURL('image/png'); }catch(e){ imgDataURL = ''; } }
   state.lines = []; state.dims = []; state.regions = []; undoStack = [];
-  cancelPending(); dimFirst = null; addP1 = null;
+  cancelPending(); dimFirst = null; addP1 = null; addPts = [];
   fitView(); refresh();
 }
 function loadImageFromDataURL(url, name){
@@ -322,8 +337,15 @@ function detect(params){
   const vs = joinLines(scanDirection(bin, imgW, imgH, false, p), p);
   const manual = state.lines.filter(l=>l.manual);
   const res = [];
-  for(const h of hs) res.push({ id:nextId++, x1:h.a1, y1:h.pos, x2:h.a2, y2:h.pos, orient:'h', thick:h.thick, valid:false, manual:false });
-  for(const v of vs) res.push({ id:nextId++, x1:v.pos, y1:v.a1, x2:v.pos, y2:v.a2, orient:'v', thick:v.thick, valid:false, manual:false });
+  for(const h of hs) res.push({ id:nextId++, kind:'line', x1:h.a1, y1:h.pos, x2:h.a2, y2:h.pos, orient:'h', thick:h.thick, valid:false, manual:false });
+  for(const v of vs) res.push({ id:nextId++, kind:'line', x1:v.pos, y1:v.a1, x2:v.pos, y2:v.a2, orient:'v', thick:v.thick, valid:false, manual:false });
+  if(p.curve !== false){
+    const cr = detectCurves(bin, res.slice(), p), drop = new Set(cr.dropIds);
+    const keep = res.filter(l=>!drop.has(l.id));
+    res.length = 0;
+    for(const l of keep) res.push(l);
+    for(const s of cr.shapes) res.push(s);
+  }
   const ids = new Set(manual.map(l=>l.id)); for(const l of res) ids.add(l.id);
   state.lines = res.concat(manual);
   const before = state.dims.length;
@@ -334,8 +356,336 @@ function detect(params){
   return state.lines;
 }
 
+// ---------- 図形の共通処理（斜め線・曲線） ----------
+// 角度の向き: 画像は y が下向きだが、円・円弧の角度は「画面で見て反時計回りが正」（DXF と同じ）で持つ。
+//   角度 t の点 = (cx + r*cos t, cy - r*sin t)、 t = atan2(-(y-cy), x-cx)
+//   円弧は a1 から反時計回り（t が増える向き）に a2 まで。
+const TAU = Math.PI*2;
+const isLineKind = l => !l.kind || l.kind==='line';
+const isDimLine = l => isLineKind(l) && (l.orient==='h' || l.orient==='v');
+function arcSweep(l){ let s = (l.a2-l.a1)%TAU; if(s<0) s += TAU; return s; }
+function arcPts(l, n){
+  const sw = arcSweep(l), out = [];
+  for(let i=0;i<=n;i++){ const t = l.a1 + sw*i/n; out.push([l.cx + l.r*Math.cos(t), l.cy - l.r*Math.sin(t)]); }
+  return out;
+}
+function circlePts(l, n){
+  const out = [];
+  for(let i=0;i<n;i++){ const t = TAU*i/n; out.push([l.cx + l.r*Math.cos(t), l.cy - l.r*Math.sin(t)]); }
+  return out;
+}
+const bbCache = new WeakMap();
+function shapeBBox(l){
+  const k = l.kind || 'line';
+  if(k==='line') return [Math.min(l.x1,l.x2), Math.min(l.y1,l.y2), Math.max(l.x1,l.x2), Math.max(l.y1,l.y2)];
+  let b = bbCache.get(l);
+  if(b) return b;
+  if(k==='circle') b = [l.cx-l.r, l.cy-l.r, l.cx+l.r, l.cy+l.r];
+  else{
+    const ps = k==='arc' ? arcPts(l,64) : l.pts;
+    b = [Infinity,Infinity,-Infinity,-Infinity];
+    for(const p of ps){ b[0]=Math.min(b[0],p[0]); b[1]=Math.min(b[1],p[1]); b[2]=Math.max(b[2],p[0]); b[3]=Math.max(b[3],p[1]); }
+  }
+  bbCache.set(l, b);
+  return b;
+}
+function distToShape(l, px, py){
+  const k = l.kind || 'line';
+  if(k==='line') return distToSeg(px,py,l.x1,l.y1,l.x2,l.y2);
+  if(k==='circle') return Math.abs(Math.hypot(px-l.cx,py-l.cy) - l.r);
+  if(k==='arc'){
+    const d = Math.hypot(px-l.cx,py-l.cy);
+    let rel = (Math.atan2(-(py-l.cy), px-l.cx) - l.a1)%TAU; if(rel<0) rel += TAU;
+    if(rel <= arcSweep(l)) return Math.abs(d - l.r);
+    const e = arcPts({cx:l.cx,cy:l.cy,r:l.r,a1:l.a1,a2:l.a2}, 1);
+    return Math.min(Math.hypot(px-e[0][0],py-e[0][1]), Math.hypot(px-e[1][0],py-e[1][1]));
+  }
+  let best = Infinity;
+  for(let i=0;i+1<l.pts.length;i++){
+    const a = l.pts[i], b = l.pts[i+1];
+    best = Math.min(best, distToSeg(px,py,a[0],a[1],b[0],b[1]));
+  }
+  return best;
+}
+function circle3(a,b,c){
+  const d = 2*(a[0]*(b[1]-c[1]) + b[0]*(c[1]-a[1]) + c[0]*(a[1]-b[1]));
+  if(Math.abs(d)<1e-9) return null;
+  const a2 = a[0]*a[0]+a[1]*a[1], b2 = b[0]*b[0]+b[1]*b[1], c2 = c[0]*c[0]+c[1]*c[1];
+  const ux = (a2*(b[1]-c[1]) + b2*(c[1]-a[1]) + c2*(a[1]-b[1]))/d;
+  const uy = (a2*(c[0]-b[0]) + b2*(a[0]-c[0]) + c2*(b[0]-a[0]))/d;
+  return { cx:ux, cy:uy, r:Math.hypot(a[0]-ux,a[1]-uy) };
+}
+// 始点・途中・終点の3点から円弧（途中の点を通る側）を作る
+function arcFrom3(p0, pm, p2){
+  const c = circle3(p0,pm,p2);
+  if(!c) return null;
+  const th = p=>Math.atan2(-(p[1]-c.cy), p[0]-c.cx);
+  const md = x=>((x%TAU)+TAU)%TAU;
+  const t0 = th(p0), tm = th(pm), t2 = th(p2);
+  const s = md(t2-t0), m = md(tm-t0);
+  return m<=s ? { cx:c.cx, cy:c.cy, r:c.r, a1:t0, a2:t2 } : { cx:c.cx, cy:c.cy, r:c.r, a1:t2, a2:t0 };
+}
+
+// ---------- 斜め線・曲線の検出 ----------
+// 細線化（Zhang-Suen）。b は 0/1 の画像（破壊的に更新）。残った画素の添字の配列を返す
+function thinZS(b, W, H){
+  const o = [-W,-W+1,1,W+1,W,W-1,-1,-W-1]; // 上, 右上, 右, 右下, 下, 左下, 左, 左上
+  for(let x=0;x<W;x++){ b[x] = 0; b[(H-1)*W+x] = 0; }
+  for(let y=0;y<H;y++){ b[y*W] = 0; b[y*W+W-1] = 0; }
+  let list = [];
+  for(let y=1;y<H-1;y++) for(let x=1,i=y*W+1;x<W-1;x++,i++) if(b[i]) list.push(i);
+  const del = [];
+  let changed = true;
+  while(changed){
+    changed = false;
+    for(let step=0;step<2;step++){
+      del.length = 0;
+      for(let k=0;k<list.length;k++){
+        const i = list[k];
+        const p2=b[i+o[0]],p3=b[i+o[1]],p4=b[i+o[2]],p5=b[i+o[3]],p6=b[i+o[4]],p7=b[i+o[5]],p8=b[i+o[6]],p9=b[i+o[7]];
+        const B = p2+p3+p4+p5+p6+p7+p8+p9;
+        if(B<2 || B>6) continue;
+        const A = (!p2&&p3?1:0)+(!p3&&p4?1:0)+(!p4&&p5?1:0)+(!p5&&p6?1:0)+(!p6&&p7?1:0)+(!p7&&p8?1:0)+(!p8&&p9?1:0)+(!p9&&p2?1:0);
+        if(A!==1) continue;
+        if(step===0){ if(p2&&p4&&p6) continue; if(p4&&p6&&p8) continue; }
+        else{ if(p2&&p4&&p8) continue; if(p2&&p6&&p8) continue; }
+        del.push(i);
+      }
+      if(del.length){ changed = true; for(const i of del) b[i] = 0; list = list.filter(i=>b[i]); }
+    }
+  }
+  return list;
+}
+// 骨格を端点・分岐点で切って、画素の列（添字の配列）にする。loop: 閉じた輪か
+function skeletonChains(b, list, W, H){
+  const o = [-W,-W+1,1,W+1,W,W-1,-1,-W-1];
+  const cn = i=>{ let c = 0; for(let k=0;k<8;k++) if(!b[i+o[k]] && b[i+o[(k+1)&7]]) c++; return c; };
+  const nb = i=>{ let c = 0; for(let k=0;k<8;k++) if(b[i+o[k]]) c++; return c; };
+  // 短い枝（長さ4px以内で分岐点につながる）を落とす
+  for(const e of list){
+    if(!b[e] || nb(e)!==1) continue;
+    const path = [e]; let prev = -1, cur = e, ok = false;
+    for(let step=0;step<5;step++){
+      const nx = [];
+      for(let k=0;k<8;k++){ const j = cur+o[k]; if(b[j] && j!==prev && path.indexOf(j)<0) nx.push(j); }
+      if(nx.length!==1) break;
+      if(cn(nx[0])>=3){ ok = true; break; }
+      path.push(nx[0]); prev = cur; cur = nx[0];
+    }
+    if(ok) for(const j of path) b[j] = 0;
+  }
+  list = list.filter(i=>b[i]);
+  const junc = new Uint8Array(W*H), vis = new Uint8Array(W*H);
+  for(const i of list) if(cn(i)>=3) junc[i] = 1;
+  const nn = i=>{ let c = 0; for(let k=0;k<8;k++){ const j = i+o[k]; if(b[j] && !junc[j]) c++; } return c; };
+  const order = [0,2,4,6,1,3,5,7];
+  const chains = [];
+  const walk = s=>{
+    const ch = [s]; vis[s] = 1; let cur = s;
+    for(;;){
+      let nxt = -1;
+      for(const k of order){ const j = cur+o[k]; if(b[j] && !junc[j] && !vis[j]){ nxt = j; break; } }
+      if(nxt<0) break;
+      vis[nxt] = 1; ch.push(nxt); cur = nxt;
+    }
+    const f = ch[0], l = ch[ch.length-1];
+    const loop = ch.length>8 && Math.abs((f%W)-(l%W))<=1 && Math.abs(((f/W)|0)-((l/W)|0))<=1;
+    chains.push({ idx:ch, loop });
+  };
+  for(const s of list) if(!junc[s] && !vis[s] && nn(s)<=1) walk(s);
+  for(const s of list) if(!junc[s] && !vis[s]) walk(s);
+  return chains;
+}
+function dpIndices(P, i0, i1, tol){
+  const keep = new Uint8Array(P.length); keep[i0] = keep[i1] = 1;
+  const st = [[i0,i1]];
+  while(st.length){
+    const [a,b] = st.pop();
+    let md = -1, mi = -1;
+    for(let k=a+1;k<b;k++){
+      const d = distToSeg(P[k][0],P[k][1],P[a][0],P[a][1],P[b][0],P[b][1]);
+      if(d>md){ md = d; mi = k; }
+    }
+    if(md>tol){ keep[mi] = 1; st.push([a,mi],[mi,b]); }
+  }
+  const out = [];
+  for(let i=i0;i<=i1;i++) if(keep[i]) out.push(i);
+  return out;
+}
+// 代数的な円の当てはめ（Kasa 法）。P[i0..i1] を使い、最大のずれも返す
+function fitCircle(P, i0, i1){
+  const n = i1-i0+1;
+  let mx = 0, my = 0;
+  for(let i=i0;i<=i1;i++){ mx += P[i][0]; my += P[i][1]; }
+  mx /= n; my /= n;
+  let Suu=0,Suv=0,Svv=0,Suuu=0,Svvv=0,Suvv=0,Svuu=0;
+  for(let i=i0;i<=i1;i++){
+    const u = P[i][0]-mx, v = P[i][1]-my;
+    Suu+=u*u; Suv+=u*v; Svv+=v*v; Suuu+=u*u*u; Svvv+=v*v*v; Suvv+=u*v*v; Svuu+=v*u*u;
+  }
+  const det = Suu*Svv - Suv*Suv;
+  if(Math.abs(det)<1e-9) return null;
+  const r1 = (Suuu+Suvv)/2, r2 = (Svvv+Svuu)/2;
+  const uc = (r1*Svv - r2*Suv)/det, vc = (Suu*r2 - Suv*r1)/det;
+  const r = Math.sqrt(uc*uc + vc*vc + (Suu+Svv)/n);
+  const cx = mx+uc, cy = my+vc;
+  let dev = 0;
+  for(let i=i0;i<=i1;i++) dev = Math.max(dev, Math.abs(Math.hypot(P[i][0]-cx,P[i][1]-cy) - r));
+  return { cx, cy, r, dev };
+}
+function pathLen(P, i0, i1){ let s = 0; for(let i=i0;i<i1;i++) s += Math.hypot(P[i+1][0]-P[i][0], P[i+1][1]-P[i][1]); return s; }
+// 1本の鎖（点列 P）を、直線・円弧・円・自由曲線の図形（id 無し）に分ける
+function analyzeChain(P, loop, p, maxR){
+  const tol = p.curveTol>0 ? p.curveTol : 1.5;
+  const out = [];
+  const Q = loop ? P.concat([P[0]]) : P;
+  const okCircle = (i0,i1)=>{
+    const f = fitCircle(Q,i0,i1);
+    return f && f.dev<=tol && f.r>=3 && f.r<=maxR ? f : null;
+  };
+  const mkArc = (i0,i1,f)=>{
+    // 点列の向きから、反時計回り（t が増える向き）の a1→a2 を決める
+    const th = q=>Math.atan2(-(q[1]-f.cy), q[0]-f.cx);
+    let sum = 0, prev = th(Q[i0]);
+    for(let i=i0+1;i<=i1;i++){
+      const t = th(Q[i]); let d = t-prev;
+      while(d>Math.PI) d -= TAU; while(d<-Math.PI) d += TAU;
+      sum += d; prev = t;
+    }
+    const tf = th(Q[i0]), tl = th(Q[i1]);
+    const a = Q[i0], b = Q[i1];
+    if(Math.abs(sum) > TAU*0.75 && Math.hypot(a[0]-b[0],a[1]-b[1]) < 0.3*f.r)
+      return { kind:'circle', cx:f.cx, cy:f.cy, r:f.r };
+    if(Math.abs(sum)<0.1) return null;
+    const pts = Q.slice(i0,i1+1); // 後で同じ円の円弧を束ねるために使う（束ねたら捨てる）
+    return sum>=0 ? { kind:'arc', cx:f.cx, cy:f.cy, r:f.r, a1:tf, a2:tl, _P:pts } : { kind:'arc', cx:f.cx, cy:f.cy, r:f.r, a1:tl, a2:tf, _P:pts };
+  };
+  if(loop){
+    const f = okCircle(0,Q.length-1);
+    if(f){ out.push({ kind:'circle', cx:f.cx, cy:f.cy, r:f.r }); return out; }
+  }
+  const vi = dpIndices(Q, 0, Q.length-1, tol);
+  const items = [];
+  let i = 0;
+  while(i<vi.length-1){
+    let done = false;
+    if(i+3<vi.length){
+      let f = okCircle(vi[i], vi[i+3]);
+      if(f && pathLen(Q,vi[i],vi[i+3])>=p.minLen){
+        let j = i+3;
+        while(j+1<vi.length){ const f2 = okCircle(vi[i], vi[j+1]); if(!f2) break; f = f2; j++; }
+        const sh = mkArc(vi[i], vi[j], f);
+        if(sh){ items.push({ shape:sh }); i = j; done = true; }
+      }
+    }
+    if(!done){ items.push({ a:vi[i], b:vi[i+1] }); i++; }
+  }
+  // 直線の区間と、残り（自由曲線）に分ける
+  let run = [];
+  const flush = ()=>{
+    if(run.length>=2 && pathLen(Q,run[0].a,run[run.length-1].b)>=p.minLen){
+      const pts = []; for(const s of run) for(let q=s.a;q<=s.b;q++) if(!pts.length || q>s.a) pts.push(Q[q]);
+      out.push({ kind:'poly', pts:dpIndices(pts,0,pts.length-1,0.3).map(k=>[pts[k][0],pts[k][1]]) });
+    }
+    run = [];
+  };
+  for(const it of items){
+    if(it.shape){ flush(); out.push(it.shape); continue; }
+    const A = Q[it.a], B = Q[it.b], L = Math.hypot(B[0]-A[0],B[1]-A[1]);
+    if(L>=p.minLen){
+      flush();
+      const ang = Math.atan2(Math.abs(B[1]-A[1]), Math.abs(B[0]-A[0]))*180/Math.PI;
+      if(ang<=3){ let ym = 0; for(let q=it.a;q<=it.b;q++) ym += Q[q][1]; ym /= (it.b-it.a+1); out.push({ kind:'line', orient:'h', x1:Math.min(A[0],B[0]), y1:ym, x2:Math.max(A[0],B[0]), y2:ym }); }
+      else if(ang>=87){ let xm = 0; for(let q=it.a;q<=it.b;q++) xm += Q[q][0]; xm /= (it.b-it.a+1); out.push({ kind:'line', orient:'v', x1:xm, y1:Math.min(A[1],B[1]), x2:xm, y2:Math.max(A[1],B[1]) }); }
+      else out.push(A[0]<=B[0] ? { kind:'line', orient:'d', x1:A[0], y1:A[1], x2:B[0], y2:B[1] } : { kind:'line', orient:'d', x1:B[0], y1:B[1], x2:A[0], y2:A[1] });
+    }else run.push(it);
+  }
+  flush();
+  return out;
+}
+// 縦横の線を除いた残りから、斜め線・曲線を検出する（id・valid などを付けて返す）
+function detectCurves(binIn, axisLines, p){
+  const W = imgW, H = imgH;
+  const b = binIn.slice();
+  for(const l of axisLines){
+    if(l.orient==='h'){
+      const r0 = Math.max(0,Math.floor(l.y1-l.thick/2)-1), r1 = Math.min(H-1,Math.ceil(l.y1+l.thick/2));
+      const c0 = Math.max(0,Math.floor(l.x1)), c1 = Math.min(W-1,Math.ceil(l.x2)-1);
+      for(let r=r0;r<=r1;r++) for(let c=c0;c<=c1;c++) b[r*W+c] = 0;
+    }else if(l.orient==='v'){
+      const c0 = Math.max(0,Math.floor(l.x1-l.thick/2)-1), c1 = Math.min(W-1,Math.ceil(l.x1+l.thick/2));
+      const r0 = Math.max(0,Math.floor(l.y1)), r1 = Math.min(H-1,Math.ceil(l.y2)-1);
+      for(let r=r0;r<=r1;r++) for(let c=c0;c<=c1;c++) b[r*W+c] = 0;
+    }
+  }
+  const skel = thinZS(b, W, H);
+  const chains = skeletonChains(b, skel, W, H);
+  const maxR = Math.hypot(W,H)/2;
+  let raw = [];
+  for(const ch of chains){
+    if(ch.idx.length < Math.min(p.minLen, 6)) continue;
+    const P = ch.idx.map(i=>[(i%W)+0.5, ((i/W)|0)+0.5]);
+    let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+    for(const q of P){ x0=Math.min(x0,q[0]); x1=Math.max(x1,q[0]); y0=Math.min(y0,q[1]); y1=Math.max(y1,q[1]); }
+    if(x1-x0 < p.minBlob && y1-y0 < p.minBlob) continue;
+    if(pathLen(P,0,P.length-1) < p.minLen) continue;
+    for(const s of analyzeChain(P, ch.loop, p, maxR)) raw.push(s);
+  }
+  raw = mergeArcs(raw, p, maxR);
+  // 円・円弧の接線にできた短い縦横の線（円の上下左右の平らな所）は、縦横の検出の取りすぎなので落とす
+  const dropIds = [];
+  const round = raw.filter(s=>s.kind==='circle' || s.kind==='arc');
+  for(const l of axisLines){
+    const len = Math.hypot(l.x2-l.x1, l.y2-l.y1);
+    for(const s of round){
+      if(len > 0.7*s.r) continue;
+      const dd = (x,y)=>Math.abs(Math.hypot(x-s.cx,y-s.cy) - s.r);
+      if(dd(l.x1,l.y1)<=3 && dd(l.x2,l.y2)<=3 && dd((l.x1+l.x2)/2,(l.y1+l.y2)/2)<=5){ dropIds.push(l.id); break; }
+    }
+  }
+  for(const s of raw){ s.id = nextId++; s.thick = 1; s.valid = false; s.manual = false; delete s._P; }
+  return { shapes:raw, dropIds };
+}
+// 同じ円に乗る円弧（縦横の線を消した所で途切れた物）を束ねて、円弧または円にする
+function mergeArcs(shapes, p, maxR){
+  const arcs = shapes.filter(s=>s.kind==='arc'), out = shapes.filter(s=>s.kind!=='arc');
+  const used = new Array(arcs.length).fill(false);
+  for(let i=0;i<arcs.length;i++){
+    if(used[i]) continue;
+    used[i] = true;
+    const cl = [i]; let pts = arcs[i]._P.slice(), cur = arcs[i];
+    for(let grow=true; grow;){
+      grow = false;
+      for(let j=0;j<arcs.length;j++){
+        if(used[j]) continue;
+        const b = arcs[j], tl = 2.5 + 0.2*Math.max(cur.r,b.r);
+        if(Math.hypot(cur.cx-b.cx,cur.cy-b.cy)>tl || Math.abs(cur.r-b.r)>tl) continue;
+        const all = pts.concat(b._P), f = fitCircle(all,0,all.length-1);
+        if(f && f.dev<=p.curveTol+1.2 && f.r>=3 && f.r<=maxR){ cl.push(j); used[j] = true; pts = all; cur = f; grow = true; }
+      }
+    }
+    if(cl.length===1){ out.push(arcs[i]); continue; }
+    // 角度の抜けを調べる: 半径の0.8倍より長い抜けが 0 個なら円、1 個なら円弧、2 個以上なら束ねない
+    const ts = pts.map(q=>Math.atan2(-(q[1]-cur.cy), q[0]-cur.cx)).sort((a,b)=>a-b);
+    const open = [];
+    for(let k=0;k<ts.length;k++){
+      const gap = k+1<ts.length ? ts[k+1]-ts[k] : ts[0]+TAU-ts[k];
+      if(gap>0.8) open.push([k,gap]);
+    }
+    if(open.length===0) out.push({ kind:'circle', cx:cur.cx, cy:cur.cy, r:cur.r });
+    else if(open.length===1){
+      const m = open[0][0];
+      out.push({ kind:'arc', cx:cur.cx, cy:cur.cy, r:cur.r, a1:ts[(m+1)%ts.length], a2:ts[m] });
+    }else for(const k of cl) out.push(arcs[k]);
+  }
+  return out;
+}
+
 // ---------- 範囲と所属 ----------
-function midOf(l){ return [(l.x1+l.x2)/2, (l.y1+l.y2)/2]; }
+function midOf(l){
+  if(!isLineKind(l)){ const b = shapeBBox(l); return [(b[0]+b[2])/2, (b[1]+b[3])/2]; }
+  return [(l.x1+l.x2)/2, (l.y1+l.y2)/2];
+}
 function regionOfPoint(x,y){
   for(const r of state.regions){
     if(x>=r.x1 && x<=r.x2 && y>=r.y1 && y<=r.y2) return r;
@@ -472,11 +822,64 @@ function computeCalibration(){
 }
 
 // ---------- 補正後の図形 ----------
+// 曲線（円・円弧・自由曲線）を補正の写像で移す。円・円弧は中心での局所倍率で半径を決め、
+// 円周上の点を写像で移したずれが半径の1%を超えるなら、移した点を結ぶ折れ線（poly）にする
+function mapCurve(l, g, rnd){
+  const layer = l.manual ? 'MANUAL' : 'LINES';
+  const MX = p=>rnd(g.x.f(p)), MY = p=>-rnd(g.y.f(p));
+  if(l.kind==='poly') return { type:'poly', layer, closed:false, pts:l.pts.map(p=>[MX(p[0]), MY(p[1])]) };
+  const sx = g.x.f(l.cx+0.5) - g.x.f(l.cx-0.5), sy = g.y.f(l.cy+0.5) - g.y.f(l.cy-0.5);
+  const R = l.r*(sx+sy)/2;
+  const c0 = g.x.f(l.cx), c1 = -g.y.f(l.cy);
+  const circ = l.kind==='circle';
+  let dev = Infinity;
+  if(R>0){
+    dev = 0;
+    for(const q of (circ ? circlePts(l,16) : arcPts(l,16)))
+      dev = Math.max(dev, Math.abs(Math.hypot(g.x.f(q[0])-c0, -g.y.f(q[1])-c1) - R));
+  }
+  if(!(dev <= 0.01*R)){
+    const n = circ ? 72 : Math.max(12, Math.ceil(arcSweep(l)/TAU*72));
+    const ps = circ ? circlePts(l,n) : arcPts(l,n);
+    return { type:'poly', layer, closed:circ, fallback:true, pts:ps.map(q=>[MX(q[0]), MY(q[1])]) };
+  }
+  if(circ) return { type:'circle', layer, cx:rnd(c0)+0, cy:rnd(c1)+0, r:R };
+  return { type:'arc', layer, cx:rnd(c0)+0, cy:rnd(c1)+0, r:R, a1:(l.a1*180/Math.PI%360+360)%360, a2:(l.a2*180/Math.PI%360+360)%360 };
+}
+function entExtent(e){
+  if(e.type==='poly') return e.pts;
+  return [[e.cx-e.r, e.cy-e.r],[e.cx+e.r, e.cy+e.r]];
+}
+function groupOfLine(l, cal){
+  if(!state.regions.length) return cal.groups[0];
+  const m = midOf(l), r = regionOfPoint(m[0],m[1]);
+  return r ? cal.groups.find(q=>q.id===r.id) : null;
+}
+// 参考の長さ: 有効な斜め線の補正後の長さ、円弧・円の補正後の半径（制約にはしない）
+function refLengths(cal){
+  cal = cal || computeCalibration();
+  const out = [];
+  for(const l of state.lines){
+    if(!l.valid) continue;
+    const k = l.kind || 'line';
+    if(k==='poly' || (k==='line' && l.orient!=='d')) continue;
+    const g = groupOfLine(l, cal);
+    if(!g) continue;
+    if(k==='line'){
+      out.push({ id:l.id, kind:'斜め線', label:'長さ', value:Math.hypot(g.x.f(l.x2)-g.x.f(l.x1), g.y.f(l.y2)-g.y.f(l.y1)) });
+    }else{
+      const sx = g.x.f(l.cx+0.5) - g.x.f(l.cx-0.5), sy = g.y.f(l.cy+0.5) - g.y.f(l.cy-0.5);
+      out.push({ id:l.id, kind:k==='arc'?'円弧':'円', label:'半径', value:l.r*(sx+sy)/2 });
+    }
+  }
+  return out;
+}
 function buildGeometry(){
   const cal = computeCalibration();
   const o = readOpts();
   const rnd = v => (o.round>0 ? Math.round(v/o.round)*o.round : v) + 0;
-  const segs = [], texts = [], warnings = cal.warnings.slice();
+  const segs = [], ents = [], texts = [], warnings = cal.warnings.slice();
+  let fallbackN = 0;
   const multi = state.regions.length > 1;
   const items = [];
   let skipped = 0;
@@ -497,15 +900,22 @@ function buildGeometry(){
   for(const it of items){
     const g = it.g;
     const fx = px => rnd(g.x.f(px)), fy = py => -rnd(g.y.f(py));
-    const tl = it.lines.map(l=>({ l, x1:fx(l.x1), y1:fy(l.y1), x2:fx(l.x2), y2:fy(l.y2) }));
+    const tl = it.lines.filter(isLineKind).map(l=>({ l, x1:fx(l.x1), y1:fy(l.y1), x2:fx(l.x2), y2:fy(l.y2) }));
+    const gents = it.lines.filter(l=>!isLineKind(l)).map(l=>mapCurve(l, g, rnd));
     let shift = 0;
     if(multi){
       let mn = Infinity, mx = -Infinity;
       for(const t of tl){ mn = Math.min(mn,t.x1,t.x2); mx = Math.max(mx,t.x1,t.x2); }
+      for(const e of gents) for(const q of entExtent(e)){ mn = Math.min(mn,q[0]); mx = Math.max(mx,q[0]); }
       if(mn===Infinity){ mn = 0; mx = 0; }
       shift = cursor - mn; cursor = mx + shift + 3000;
     }
     for(const t of tl) segs.push({ layer: t.l.manual?'MANUAL':'LINES', x1:t.x1+shift, y1:t.y1, x2:t.x2+shift, y2:t.y2 });
+    for(const e of gents){
+      if(e.fallback) fallbackN++;
+      if(e.type==='poly') e.pts = e.pts.map(q=>[q[0]+shift, q[1]]); else e.cx += shift;
+      ents.push(e);
+    }
     const tx = px => fx(px)+shift;
     const tk = o.textH*0.5, off = o.textH*1.5;
     for(const r of g.results){
@@ -535,7 +945,8 @@ function buildGeometry(){
       else texts.push({ x:cx-o.textH*0.3, y:cy, h:o.textH, rot:90, text:txt });
     }
   }
-  return { segs, texts, warnings, cal, opts:o };
+  if(fallbackN) warnings.push('縦横の倍率が違う所の円・円弧 '+fallbackN+' 個は、折れ線で出力します');
+  return { segs, ents, texts, warnings, cal, opts:o };
 }
 
 // ---------- DXF ----------
@@ -547,6 +958,7 @@ function exportDXFText(){
   let mnx=Infinity,mny=Infinity,mxx=-Infinity,mxy=-Infinity;
   const ext = (x,y)=>{ mnx=Math.min(mnx,x); mny=Math.min(mny,y); mxx=Math.max(mxx,x); mxy=Math.max(mxy,y); };
   for(const s of geo.segs){ ext(s.x1,s.y1); ext(s.x2,s.y2); }
+  for(const e of geo.ents) for(const q of entExtent(e)) ext(q[0],q[1]);
   for(const t of geo.texts) ext(t.x,t.y);
   if(mnx===Infinity){ mnx=mny=mxx=mxy=0; }
   const out = [];
@@ -569,6 +981,18 @@ function exportDXFText(){
     g(0,'LINE'); g(8,s.layer);
     g(10,f(s.x1)); g(20,f(s.y1)); g(30,0);
     g(11,f(s.x2)); g(21,f(s.y2)); g(31,0);
+  }
+  const fa = v => String(Math.round(v*1000)/1000 + 0);
+  for(const e of geo.ents){
+    if(e.type==='circle'){
+      g(0,'CIRCLE'); g(8,e.layer); g(10,f(e.cx)); g(20,f(e.cy)); g(30,0); g(40,f(e.r));
+    }else if(e.type==='arc'){
+      g(0,'ARC'); g(8,e.layer); g(10,f(e.cx)); g(20,f(e.cy)); g(30,0); g(40,f(e.r)); g(50,fa(e.a1)); g(51,fa(e.a2));
+    }else if(e.pts.length>=2){
+      g(0,'POLYLINE'); g(8,e.layer); g(66,1); g(10,0); g(20,0); g(30,0); g(70,e.closed?1:0);
+      for(const q of e.pts){ g(0,'VERTEX'); g(8,e.layer); g(10,f(q[0])); g(20,f(q[1])); g(30,0); }
+      g(0,'SEQEND'); g(8,e.layer);
+    }
   }
   for(const t of geo.texts){
     g(0,'TEXT'); g(8,'DIMS');
@@ -602,10 +1026,10 @@ function addDim(o){
   if(o.type==='gap'){
     lb = lineById(o.b);
     if(!lb) throw new Error('線 b が見つかりません');
-    if(la.orient!==lb.orient || la.orient==='d') throw new Error('平行な縦線か横線を指定してください');
+    if(!isDimLine(la) || !isDimLine(lb) || la.orient!==lb.orient) throw new Error('平行な縦線か横線を指定してください');
     axis = la.orient==='v' ? 'x' : 'y';
   }else if(o.type==='len'){
-    if(la.orient==='d') throw new Error('斜め線の長さは入力できません');
+    if(!isDimLine(la)) throw new Error('斜め線・曲線の長さは入力できません');
     axis = la.orient==='h' ? 'x' : 'y';
   }else throw new Error('type は gap か len');
   const value = Number(o.value);
@@ -645,7 +1069,7 @@ function startLen(){
   if(dimFirst==null){ setMsg('先に1本目の線を「寸法」モードでクリックしてください'); return; }
   const l = lineById(dimFirst);
   if(!l) return;
-  if(l.orient==='d'){ setMsg('斜め線の長さは入力できません'); return; }
+  if(!isDimLine(l)){ setMsg('斜め線・曲線は寸法の基準にできません（補正は縦横の寸法で決まります）'); return; }
   startPending({ type:'len', a:l.id, b:null, axis:l.orient==='h'?'x':'y' });
 }
 
@@ -698,6 +1122,47 @@ function arrow(a,b){
   }
 }
 function isVisible(l){ return l.valid || showDetected; }
+// 図形の経路を ctx に積む（画面座標）。円弧は画面の反時計回り = canvas では角度が減る向き
+function tracePath(l){
+  const k = l.kind || 'line';
+  if(k==='line'){
+    const [x1,y1] = toScreen(l.x1,l.y1), [x2,y2] = toScreen(l.x2,l.y2);
+    ctx.moveTo(x1,y1); ctx.lineTo(x2,y2);
+  }else if(k==='circle'){
+    const [x,y] = toScreen(l.cx,l.cy);
+    ctx.moveTo(x+l.r*view.s, y); ctx.arc(x,y,l.r*view.s,0,TAU);
+  }else if(k==='arc'){
+    const [x,y] = toScreen(l.cx,l.cy);
+    ctx.arc(x,y,l.r*view.s,-l.a1,-l.a1-arcSweep(l),true);
+  }else{
+    l.pts.forEach((p,i)=>{ const [x,y] = toScreen(p[0],p[1]); if(i) ctx.lineTo(x,y); else ctx.moveTo(x,y); });
+  }
+}
+function drawAddPreview(){
+  const kind = $('addKind').value;
+  const [a,b] = toImage(mouse.x,mouse.y);
+  ctx.save();
+  ctx.strokeStyle = '#ff2d95'; ctx.lineWidth = 2; ctx.setLineDash([4,3]);
+  ctx.beginPath();
+  if(kind==='line' && addP1){
+    let q = [a,b];
+    if(window._shift){ q = Math.abs(a-addP1[0])>=Math.abs(b-addP1[1]) ? [a,addP1[1]] : [addP1[0],b]; }
+    tracePath({ kind:'line', x1:addP1[0], y1:addP1[1], x2:q[0], y2:q[1] });
+  }else if(kind==='circle' && addP1){
+    tracePath({ kind:'circle', cx:addP1[0], cy:addP1[1], r:Math.hypot(a-addP1[0],b-addP1[1]) });
+  }else if(kind==='arc' && addPts.length){
+    if(addPts.length===2){
+      const ar = arcFrom3(addPts[0], addPts[1], [a,b]);
+      if(ar) tracePath({ kind:'arc', cx:ar.cx, cy:ar.cy, r:ar.r, a1:ar.a1, a2:ar.a2 });
+    }else tracePath({ kind:'line', x1:addPts[0][0], y1:addPts[0][1], x2:a, y2:b });
+  }else if(kind==='poly' && addPts.length){
+    tracePath({ kind:'poly', pts:addPts.concat([[a,b]]) });
+  }
+  ctx.stroke();
+  ctx.setLineDash([]); ctx.fillStyle = '#ff2d95';
+  for(const p of addPts.concat(addP1?[addP1]:[])){ const [x,y] = toScreen(p[0],p[1]); ctx.fillRect(x-3,y-3,6,6); }
+  ctx.restore();
+}
 function draw(){
   const dpr = window.devicePixelRatio||1;
   const W = cv.width/dpr, H = cv.height/dpr;
@@ -728,9 +1193,8 @@ function draw(){
   // 線
   ctx.lineCap = 'butt';
   const drawLine = (l, color, w)=>{
-    const [x1,y1] = toScreen(l.x1,l.y1), [x2,y2] = toScreen(l.x2,l.y2);
     ctx.strokeStyle = color; ctx.lineWidth = w;
-    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+    ctx.beginPath(); tracePath(l); ctx.stroke();
   };
   const hl = new Set();
   if(highlightDim!=null){ const d = state.dims.find(q=>q.id===highlightDim); if(d){ hl.add(d.a); if(d.b!=null) hl.add(d.b); } }
@@ -766,14 +1230,7 @@ function draw(){
     ctx.strokeStyle = drag.mode==='region' ? '#ff9800' : '#222'; ctx.strokeRect(x,y,w,h);
     ctx.restore();
   }
-  if(mode==='add' && addP1 && mouse.inside){
-    const [a,b] = toImage(mouse.x,mouse.y);
-    let q = [a,b];
-    if(window._shift){ q = Math.abs(a-addP1[0])>=Math.abs(b-addP1[1]) ? [a,addP1[1]] : [addP1[0],b]; }
-    ctx.strokeStyle = '#ff2d95'; ctx.lineWidth = 2; ctx.setLineDash([4,3]);
-    const [x1,y1] = toScreen(addP1[0],addP1[1]), [x2,y2] = toScreen(q[0],q[1]);
-    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); ctx.setLineDash([]);
-  }
+  if(mode==='add' && (addP1 || addPts.length) && mouse.inside) drawAddPreview();
 }
 
 // ---------- プレビュー ----------
@@ -786,6 +1243,7 @@ function drawPreview(){
   const geo = buildGeometry();
   let mnx=Infinity,mny=Infinity,mxx=-Infinity,mxy=-Infinity;
   for(const s of geo.segs){ mnx=Math.min(mnx,s.x1,s.x2); mxx=Math.max(mxx,s.x1,s.x2); mny=Math.min(mny,s.y1,s.y2); mxy=Math.max(mxy,s.y1,s.y2); }
+  for(const e of geo.ents) for(const q of entExtent(e)){ mnx=Math.min(mnx,q[0]); mxx=Math.max(mxx,q[0]); mny=Math.min(mny,q[1]); mxy=Math.max(mxy,q[1]); }
   c.fillStyle = '#ddd'; c.font = '13px "Yu Gothic UI","Meiryo",sans-serif'; c.textAlign = 'left';
   if(mnx===Infinity){ c.fillText('補正後のプレビュー: 有効な線がありません。', 20, 30); return; }
   c.fillText('補正後のプレビュー（mm 座標、幅 '+fmtNum(mxx-mnx)+' mm、高さ '+fmtNum(mxy-mny)+' mm）', 20, 30);
@@ -795,6 +1253,13 @@ function drawPreview(){
   const col = { LINES:'#ff2d95', DIMS:'#ffd400', MANUAL:'#3ddc6a' };
   c.lineWidth = 1.2;
   for(const s of geo.segs){ c.strokeStyle = col[s.layer]||'#fff'; c.beginPath(); c.moveTo(X(s.x1),Y(s.y1)); c.lineTo(X(s.x2),Y(s.y2)); c.stroke(); }
+  for(const e of geo.ents){
+    c.strokeStyle = col[e.layer]||'#fff'; c.beginPath();
+    if(e.type==='circle') c.arc(X(e.cx),Y(e.cy),e.r*sc,0,TAU);
+    else if(e.type==='arc') c.arc(X(e.cx),Y(e.cy),e.r*sc,-e.a1*Math.PI/180,-e.a2*Math.PI/180,true);
+    else{ e.pts.forEach((q,i)=>{ if(i) c.lineTo(X(q[0]),Y(q[1])); else c.moveTo(X(q[0]),Y(q[1])); }); if(e.closed) c.closePath(); }
+    c.stroke();
+  }
   c.fillStyle = '#ffd400'; c.textAlign = 'center';
   for(const t of geo.texts){
     c.save(); c.translate(X(t.x),Y(t.y)); if(t.rot) c.rotate(-Math.PI/2);
@@ -816,12 +1281,15 @@ function distToSeg(px,py,x1,y1,x2,y2){
   return Math.hypot(px-cx,py-cy);
 }
 function hitTest(sx,sy){
-  let best = null, bd = 6;
+  // 画像座標で、点から各図形（線分・円弧・円周・折れ線）への距離を見る。許容は画面 6px 分
+  let best = null;
+  const tol = 6/view.s, [px,py] = toImage(sx,sy);
+  let bd = tol;
   for(const l of state.lines){
     if(!isVisible(l)) continue;
-    const [x1,y1] = toScreen(l.x1,l.y1), [x2,y2] = toScreen(l.x2,l.y2);
-    if(sx<Math.min(x1,x2)-6 || sx>Math.max(x1,x2)+6 || sy<Math.min(y1,y2)-6 || sy>Math.max(y1,y2)+6) continue;
-    const d = distToSeg(sx,sy,x1,y1,x2,y2);
+    const b = shapeBBox(l);
+    if(px<b[0]-tol || px>b[2]+tol || py<b[1]-tol || py>b[3]+tol) continue;
+    const d = distToShape(l,px,py);
     if(d<=bd){ bd = d; best = l; }
   }
   return best;
@@ -855,6 +1323,15 @@ function refresh(){
     const td2 = document.createElement('td'); td2.innerHTML = '<button data-delr="'+r.id+'">削除</button>'; tr.appendChild(td2);
     rb.appendChild(tr);
   }
+  // 参考の長さ
+  const rb2 = $('refBox'); rb2.innerHTML = '';
+  if(cal){
+    try{
+      const refs = refLengths(cal);
+      if(!refs.length) rb2.textContent = '（なし）';
+      for(const r of refs){ const d = document.createElement('div'); d.textContent = r.kind+' #'+r.id+' の'+r.label+': '+r.value.toFixed(1)+' mm'; rb2.appendChild(d); }
+    }catch(e){ rb2.textContent = ''; }
+  }
   // 結果
   const box = $('calcResult'); box.innerHTML = '';
   const add = (t,cls)=>{ const d = document.createElement('div'); d.textContent = t; if(cls) d.className = cls; box.appendChild(d); };
@@ -884,7 +1361,7 @@ function setMode(m){
   const hints = {
     select:'線をクリックで有効/無効、ドラッグで囲んで有効（Alt で無効）',
     dim:'1本目の線→平行な2本目の線。1本目だけ選んで「この線の長さ」または Enter',
-    add:'2点クリックで線を追加（Shift で水平・垂直）',
+    add:'種類を選んで追加（直線: 2点、円弧: 始点・途中・終点、円: 中心→円周、折れ線: クリックで点を足しダブルクリックか Enter で終了）',
     region:'四角をドラッグして範囲（図）を作成'
   };
   $('hint').textContent = hints[m];
@@ -900,30 +1377,57 @@ function handleClick(sx,sy,e){
     if(pending) return;
     const l = hitTest(sx,sy);
     if(!l){ dimFirst = null; refresh(); return; }
+    if(dimFirst==null && !isDimLine(l)){ setMsg('斜め線・曲線は寸法の基準にできません（補正は縦横の寸法で決まります）'); return; }
     if(dimFirst==null){ dimFirst = l.id; setMsg('1本目を選びました。2本目の平行な線をクリック、または「この線の長さ」'); refresh(); return; }
     if(l.id===dimFirst){ dimFirst = null; refresh(); return; }
     const a = lineById(dimFirst);
-    if(a.orient==='d' || l.orient!==a.orient){ setMsg('平行な縦線どうし、または横線どうしを選んでください'); return; }
+    if(!isDimLine(l) || l.orient!==a.orient){ setMsg('平行な縦線どうし、または横線どうしを選んでください'); return; }
     startPending({ type:'gap', a:a.id, b:l.id, axis:a.orient==='v'?'x':'y' });
     refresh();
   }else if(mode==='add'){
     let p = [ix,iy];
+    const kind = $('addKind').value;
+    const addShape = s=>{ pushUndo(); state.lines.push(Object.assign({ id:nextId++, thick:1, valid:true, manual:true }, s)); addP1 = null; addPts = []; refresh(); };
+    if(kind==='arc'){
+      addPts.push(p);
+      if(addPts.length<3){ draw(); return; }
+      const ar = arcFrom3(addPts[0], addPts[1], addPts[2]);
+      if(!ar || ar.r>1e5){ setMsg('3点が一直線に近いため円弧にできません'); addPts = []; draw(); return; }
+      addShape({ kind:'arc', cx:ar.cx, cy:ar.cy, r:ar.r, a1:ar.a1, a2:ar.a2 }); return;
+    }
+    if(kind==='circle'){
+      if(!addP1){ addP1 = p; draw(); return; }
+      const r = Math.hypot(p[0]-addP1[0], p[1]-addP1[1]);
+      if(r<1){ addP1 = null; draw(); return; }
+      addShape({ kind:'circle', cx:addP1[0], cy:addP1[1], r }); return;
+    }
+    if(kind==='poly'){ addPts.push(p); draw(); return; }
     if(!addP1){ addP1 = p; draw(); return; }
     if(e.shiftKey){ p = Math.abs(ix-addP1[0])>=Math.abs(iy-addP1[1]) ? [ix,addP1[1]] : [addP1[0],iy]; }
     if(Math.hypot(p[0]-addP1[0],p[1]-addP1[1])<1){ addP1 = null; draw(); return; }
     const x1=addP1[0],y1=addP1[1],x2=p[0],y2=p[1];
     const orient = Math.abs(y1-y2)<1e-6 ? 'h' : Math.abs(x1-x2)<1e-6 ? 'v' : 'd';
     pushUndo();
-    state.lines.push({ id:nextId++, x1:Math.min(x1,x2), y1:orient==='v'?Math.min(y1,y2):y1, x2:Math.max(x1,x2), y2:orient==='v'?Math.max(y1,y2):y2, orient, thick:1, valid:true, manual:true });
+    state.lines.push({ id:nextId++, kind:'line', x1:Math.min(x1,x2), y1:orient==='v'?Math.min(y1,y2):y1, x2:Math.max(x1,x2), y2:orient==='v'?Math.max(y1,y2):y2, orient, thick:1, valid:true, manual:true });
     if(orient==='d'){ const l = state.lines[state.lines.length-1]; l.x1=x1; l.y1=y1; l.x2=x2; l.y2=y2; }
     addP1 = null; refresh();
   }
+}
+// 折れ線の追加を終える（ダブルクリックで同じ位置に2点入るので、近い点は1つにまとめる）
+function finishPoly(){
+  const tol = 3/view.s, pts = [];
+  for(const p of addPts){ const q = pts[pts.length-1]; if(!q || Math.hypot(p[0]-q[0],p[1]-q[1])>tol) pts.push(p); }
+  if(pts.length<2){ addPts = []; setMsg('折れ線は2点以上必要です'); draw(); return null; }
+  pushUndo();
+  const s = { id:nextId++, kind:'poly', pts, thick:1, valid:true, manual:true };
+  state.lines.push(s); addPts = []; addP1 = null; refresh();
+  return s;
 }
 function handleRect(x0,y0,x1,y1,e){
   const [a,b] = toImage(Math.min(x0,x1),Math.min(y0,y1)), [c,d] = toImage(Math.max(x0,x1),Math.max(y0,y1));
   if(mode==='select'){
     const v = !e.altKey;
-    const hit = state.lines.filter(l=>isVisible(l) && Math.min(l.x1,l.x2)>=a && Math.max(l.x1,l.x2)<=c && Math.min(l.y1,l.y2)>=b && Math.max(l.y1,l.y2)<=d && l.valid!==v);
+    const hit = state.lines.filter(l=>{ const q = shapeBBox(l); return isVisible(l) && q[0]>=a && q[2]<=c && q[1]>=b && q[3]<=d && l.valid!==v; });
     if(hit.length){ pushUndo(); for(const l of hit) l.valid = v; refresh(); }
   }else if(mode==='region'){
     if(c-a<5 || d-b<5) return;
@@ -985,7 +1489,10 @@ function setupEvents(){
     if(e.key===' ' && !inField){ spaceDown = true; e.preventDefault(); }
     if(e.key==='Escape'){ cancelPending(); dimFirst = null; addP1 = null; drag = null; setMsg(''); refresh(); }
     if(e.key==='Enter' && !inField && mode==='dim' && dimFirst!=null && !pending){ startLen(); }
+    if(e.key==='Enter' && !inField && mode==='add' && $('addKind').value==='poly'){ finishPoly(); }
   });
+  cv.addEventListener('dblclick', ()=>{ if(mode==='add' && $('addKind').value==='poly') finishPoly(); });
+  $('addKind').addEventListener('change', ()=>{ addP1 = null; addPts = []; draw(); });
   window.addEventListener('keyup', e=>{ if(e.key===' ') spaceDown = false; if(e.key==='Shift') window._shift = false; });
   window.addEventListener('resize', ()=>{ resizeCanvas(); updatePreview(); });
   new ResizeObserver(()=>{ resizeCanvas(); }).observe(wrap);
@@ -1055,7 +1562,8 @@ function openWork(f){
       await loadImageFromDataURL(data.image, data.name||'image');
       imgName = data.name || imgName;
       Object.assign(state.params, data.params||{}); writeParams();
-      state.lines = data.lines||[]; state.dims = data.dims||[]; state.regions = data.regions||[];
+      state.lines = data.lines||[]; for(const l of state.lines) if(!l.kind) l.kind = 'line';
+      state.dims = data.dims||[]; state.regions = data.regions||[];
       nextId = data.nextId || (1 + Math.max(0, ...state.lines.map(l=>l.id), ...state.dims.map(d=>d.id), ...state.regions.map(q=>q.id)));
       const o = data.options;
       if(o){ $('oRound').value = String(o.round); $('oUnit').value = o.unit; $('oN').value = o.N; $('oTextH').value = o.textH; }
@@ -1069,7 +1577,17 @@ function openWork(f){
 // ---------- 試験用の入口 ----------
 window.app = {
   loadImageFromURL, detect, state, computeCalibration, exportDXFText,
-  toggleLine, addDim
+  toggleLine, addDim,
+  buildGeometry, refLengths, hitTest, shapeBBox, distToShape, arcFrom3, finishPoly,
+  // 試験用: 図形を直接足す（例 {kind:'circle',cx,cy,r}）。手で足した扱い（valid・manual）
+  addShape(s){
+    pushUndo();
+    const l = Object.assign({ id:nextId++, kind:'line', thick:1, valid:true, manual:true }, s);
+    state.lines.push(l); refresh(); return l;
+  },
+  // 試験用: 保存 JSON と同じ読み方（kind 無しの古い線は 'line' にする）
+  setLines(arr){ state.lines = arr; for(const l of state.lines) if(!l.kind) l.kind = 'line'; refresh(); },
+  view, toScreen, setMode
 };
 
 setupEvents();
