@@ -104,7 +104,6 @@ td.l{text-align:left}
      <option value="split">切断（クリックした点で2本に）</option>
     </select>
    </div>
-   <div>自動でつなぐ距離 px <input type="number" min="0" step="0.5" id="pAutoN" value="8" style="width:60px"> <button id="btnAutoCorner">選んだ線をまとめてコーナー処理</button></div>
    <div><button id="btnSmooth">選んだ曲線をなめらかにする</button></div>
    <div>画像の濃さ <input type="range" id="imgAlpha" min="0" max="100" value="100" style="width:160px"></div>
 
@@ -153,7 +152,7 @@ const $ = id => document.getElementById(id);
 // ---------- 状態 ----------
 const state = {
   lines: [], dims: [], regions: [],
-  params: { threshold:150, minLen:15, gapMax:2, maxThick:6, joinGap:8, curveTol:1.5, minBlob:12, smooth:2, autoN:8, curve:true }
+  params: { threshold:150, minLen:15, gapMax:2, maxThick:6, joinGap:8, curveTol:1.5, minBlob:12, smooth:2, curve:true }
 };
 let nextId = 1;
 let img = null, imgW = 0, imgH = 0, gray = null, imgName = 'image', imgDataURL = '';
@@ -189,14 +188,13 @@ function readParams(){
   const g = (id,d)=>{ const v=parseFloat($(id).value); return isNaN(v)?d:v; };
   p.threshold = g('pThreshold',150); p.minLen = g('pMinLen',15); p.gapMax = g('pGapMax',2);
   p.maxThick = g('pMaxThick',6); p.joinGap = g('pJoinGap',8);
-  p.curveTol = g('pCurveTol',1.5); p.minBlob = g('pMinBlob',12); p.smooth = Math.max(0,Math.min(5,g('pSmooth',2))); p.autoN = Math.max(0,g('pAutoN',8)); p.curve = $('chkCurve').checked;
+  p.curveTol = g('pCurveTol',1.5); p.minBlob = g('pMinBlob',12); p.smooth = Math.max(0,Math.min(5,g('pSmooth',2))); p.curve = $('chkCurve').checked;
 }
 function writeParams(){
   const p = state.params;
   $('pThreshold').value=p.threshold; $('pMinLen').value=p.minLen; $('pGapMax').value=p.gapMax;
   $('pMaxThick').value=p.maxThick; $('pJoinGap').value=p.joinGap;
-  $('pCurveTol').value=p.curveTol; $('pMinBlob').value=p.minBlob; $('pSmooth').value = p.smooth==null ? 2 : p.smooth; $('chkCurve').checked = p.curve!==false; $('pAutoN').value = p.autoN==null ? 8 : p.autoN;
-}
+  $('pCurveTol').value=p.curveTol; $('pMinBlob').value=p.minBlob; $('pSmooth').value = p.smooth==null ? 2 : p.smooth; $('chkCurve').checked = p.curve!==false;}
 
 // ---------- 元に戻す ----------
 function snapshot(){
@@ -1861,44 +1859,6 @@ function splitLine(id, pt){
     return { keep:l.id, added:o.id };
   });
 }
-// 有効な直線どうしをまとめてコーナー処理（先に同一直線上の近い組を接続）
-function autoCorner(N){
-  if(N==null) N = state.params.autoN;
-  const res = runEdit(()=>{
-    let nj = 0, nc = 0;
-    const cand = ()=>state.lines.filter(l=>l.valid && isLineKind(l));
-    const bb = l=>[Math.min(l.x1,l.x2)-N, Math.min(l.y1,l.y2)-N, Math.max(l.x1,l.x2)+N, Math.max(l.y1,l.y2)+N];
-    const ov = (p,q)=>p[0]<=q[2] && q[0]<=p[2] && p[1]<=q[3] && q[1]<=p[3];
-    for(let again = true; again; ){
-      again = false;
-      const L = cand(), bx = L.map(bb);
-      outer: for(let i=0;i<L.length;i++) for(let j=i+1;j<L.length;j++){
-        if(!ov(bx[i],bx[j])) continue;
-        const g = collinearGap(L[i],L[j]);
-        if(g!=null && g<=N){ joinCore(L[i],L[j]); nj++; again = true; break outer; }
-      }
-    }
-    const L = cand(), bx = L.map(bb);
-    for(let i=0;i<L.length;i++) for(let j=i+1;j<L.length;j++){
-      if(!ov(bx[i],bx[j])) continue;
-      const A = L[i], B = L[j];
-      let d = Math.abs(Math.atan2(A.y2-A.y1,A.x2-A.x1)-Math.atan2(B.y2-B.y1,B.x2-B.x1))%Math.PI; if(d>Math.PI/2) d = Math.PI-d;
-      if(d < 20*Math.PI/180) continue;
-      const I = lineInter(A,B); if(!I) continue;
-      const da1 = Math.hypot(A.x1-I[0],A.y1-I[1]), da2 = Math.hypot(A.x2-I[0],A.y2-I[1]);
-      const db1 = Math.hypot(B.x1-I[0],B.y1-I[1]), db2 = Math.hypot(B.x2-I[0],B.y2-I[1]);
-      const da = Math.min(da1,da2), db = Math.min(db1,db2);
-      if(da>N || db>N || (da<1e-6 && db<1e-6)) continue;
-      const fa = da1>da2 ? [A.x1,A.y1] : [A.x2,A.y2], fb = db1>db2 ? [B.x1,B.y1] : [B.x2,B.y2];
-      trimToward(A, I, fa); trimToward(B, I, fb); nc++;
-    }
-    if(!nj && !nc){ setMsg('処理できる組がありませんでした（距離 '+N+' px）'); return null; }
-    setMsg('まとめて処理しました: コーナー '+nc+' 件、接続 '+nj+' 件');
-    return { corners:nc, joins:nj };
-  });
-  return res || { corners:0, joins:0 };
-}
-
 // ---------- 端点スナップ ----------
 // 画面 8px 以内に既存の線の端点・交点があればその画像座標を返す（Ctrl 中は無し）
 function snapAt(sx, sy, ctrl){
@@ -1938,6 +1898,7 @@ function editClick(sx, sy, e){
   if(editBase!=null && !lineById(editBase)) editBase = null;
   if(editSel && !lineById(editSel.id)) editSel = null;
   if(!l){ if(editSel){ editSel = null; updateEditHint(); draw(); } return; }
+  if(!l.valid){ setMsg('この線は選ばれていません。「選択」モードでピンクにしてから編集してください'); return; }
   if(kind==='split'){ const sp = snapAt(sx,sy,e.ctrlKey); splitLine(l.id, sp||c); return; }
   if(kind==='extend'){
     if(editBase==null){ editBase = l.id; updateEditHint(); draw(); return; }
@@ -2027,7 +1988,6 @@ function setupEvents(){
   $('addKind').addEventListener('change', ()=>{ addP1 = null; addPts = []; draw(); });
   window.addEventListener('keyup', e=>{ if(e.key===' ') spaceDown = false; if(e.key==='Shift') window._shift = false; if(e.key==='Control') window._ctrl = false; });
   $('editKind').addEventListener('change', ()=>{ editSel = null; editBase = null; updateEditHint(); draw(); });
-  $('btnAutoCorner').onclick = ()=>{ try{ readParams(); autoCorner(state.params.autoN); }catch(e){ setMsg(e.message); } };
   window.addEventListener('resize', ()=>{ resizeCanvas(); updatePreview(); });
   new ResizeObserver(()=>{ resizeCanvas(); }).observe(wrap);
 
@@ -2122,7 +2082,7 @@ window.app = {
   },
   // 試験用: 保存 JSON と同じ読み方（kind 無しの古い線は 'line' にする）
   setLines(arr){ state.lines = arr; for(const l of state.lines) if(!l.kind) l.kind = 'line'; refresh(); },
-  cornerLines, extendTo, connectLines, linkEnds, splitLine, autoCorner, snapAt, brokenDims,
+  cornerLines, extendTo, connectLines, linkEnds, splitLine, snapAt, brokenDims,
   view, toScreen, setMode, smoothSelected, curvePts, catmullPts, gaussSmooth, undo
 };
 
